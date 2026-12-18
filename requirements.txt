@@ -1,0 +1,7 @@
+streamlit
+yfinance
+pandas>=2.1
+numpy
+scikit-learn
+requests
+plotly
