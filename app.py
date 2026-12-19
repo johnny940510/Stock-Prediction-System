@@ -1,10 +1,11 @@
 """
-app.py — 當沖參考(Streamlit 網頁版,手機瀏覽器可用)
+app.py — 股票攻防與當沖參考(Streamlit 網頁版,手機瀏覽器可用)
 執行:streamlit run app.py
 僅供學習研究,不構成投資建議。
 """
 from __future__ import annotations
 
+import html
 import os
 from datetime import date, timedelta
 
@@ -14,7 +15,7 @@ import streamlit as st
 
 import stock_core as sc
 
-st.set_page_config(page_title="當沖參考", page_icon="📈", layout="centered",
+st.set_page_config(page_title="股票攻防", page_icon="📈", layout="centered",
                    initial_sidebar_state="collapsed")
 st.markdown(
     """<style>
@@ -87,14 +88,22 @@ def c_intraday(symbol: str):
     return sc.load_intraday(symbol)
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def c_index(symbol: str):
+    try:
+        return sc.load_index_move(symbol)
+    except Exception:
+        return None
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def c_model(symbol: str, last_date: str, cost_rt: float, _df, _inst, _macro):
     return sc.run_direction_model(_df, _inst, _macro, cost_rt)
 
 
 # ---------------------------------------------------------------- 輸入區
-st.title("📈 當沖參考")
-st.caption("規則式進出場價位(開盤區間突破)+ 歷史統計。僅供學習研究,不構成投資建議。")
+st.title("📈 股票攻防與當沖參考")
+st.caption("持股攻防價位、葛蘭碧法則、當沖進出場價位(規則式)。僅供學習研究,不構成投資建議。")
 
 text = st.text_input("股票代號或名稱", placeholder="例:2330、台積電、AAPL")
 
@@ -107,6 +116,8 @@ with st.expander("⚙️ 設定"):
     tax_pct = c1.number_input("當沖證交稅率(%)", min_value=0.0, max_value=1.0, value=0.15,
                               step=0.01, format="%.2f")
     allow_short = c2.checkbox("包含放空(先賣後買)", value=True)
+    lots = c1.number_input("持有張數(0=未持有)", min_value=0, max_value=1000, value=1, step=1)
+    cost_in = c2.number_input("成本價(0=不填)", min_value=0.0, value=0.0, step=0.1, format="%.2f")
     or_minutes = c1.select_slider("開盤區間(分鐘)", options=[5, 10, 15, 30], value=15)
     r_mult = c2.select_slider("目標報酬風險比(R)", options=[1.0, 1.5, 2.0, 3.0], value=1.5)
     exit_before = c1.select_slider("強制出場:收盤前幾分鐘", options=[30, 20, 15, 10], value=15)
@@ -162,6 +173,10 @@ params = sc.OrbParams(or_minutes=int(or_minutes), r_multiple=float(r_mult),
                       allow_short=bool(allow_short))
 open_price = float(open_in) if open_in and open_in > 0 else None
 plan = sc.build_plan(symbol, df, intra, params, cost_rt, open_price)
+idx_move = c_index(symbol)
+short_name = label.split(" ", 1)[1] if " " in label else symbol
+tactics = sc.build_tactics(symbol, short_name, df, intra, int(lots),
+                           float(cost_in) if cost_in and cost_in > 0 else None, index_move=idx_move)
 
 last, prev = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
 st.subheader(f"{label}({symbol})" if label != symbol else symbol)
@@ -219,6 +234,64 @@ def candle_chart(sess: pd.DataFrame, plan: dict, title: str) -> go.Figure:
     fig.update_layout(height=380, margin=dict(l=8, r=8, t=36, b=8), title=title,
                       xaxis_rangeslider_visible=False, legend=dict(orientation="h", y=1.1))
     return fig
+
+
+def card(label: str, value: str, note: str, color: str):
+    st.markdown(
+        "<div style='padding:.55rem .8rem;border:1px solid rgba(128,128,128,.3);border-radius:.8rem;"
+        "margin-bottom:.5rem'>"
+        f"<div style='font-size:.8rem;opacity:.7'>{html.escape(label)}</div>"
+        f"<div style='font-size:1.5rem;font-weight:700;color:{color}'>{html.escape(value)}</div>"
+        f"<div style='font-size:.75rem;opacity:.7'>{html.escape(note)}</div></div>",
+        unsafe_allow_html=True)
+
+
+def tab_tactics():
+    t = tactics
+    if not t["ok"]:
+        st.warning(t["reason"])
+        return
+    st.markdown(f"**{t['header']}**")
+    st.markdown(t["hold_line"] + (f"(判斷依據:{t['state_reason']})" if t["state_reason"] else ""))
+    if t["last_time"] is not None:
+        st.caption(f"價格取自 {t['last_time']:%m/%d %H:%M} 的 5 分 K(Yahoo 可能有延遲,請以券商報價為準)。")
+
+    st.markdown("##### 攻防價位")
+    red, green = "#e53935", "#2e7d32"
+    a1, a2, d1, d2 = t["attack"][0], t["attack"][1], t["defense"][0], t["defense"][1]
+    c1, c2 = st.columns(2)
+    with c1:
+        card("第一攻擊", a1["text"], a1["why"], red)
+    with c2:
+        card("第二攻擊", a2["text"], a2["why"], red)
+    c3, c4 = st.columns(2)
+    with c3:
+        card("第一防守", d1["text"], d1["why"], green)
+    with c4:
+        card("第二防守", d2["text"], d2["why"], green)
+
+    st.markdown("##### 情境操作參考")
+    rows = pd.DataFrame(t["rows"], columns=["走勢", "操作參考", "剩餘持股"]).set_index("走勢")
+    if t["lots"] == 0:
+        rows = rows.drop(columns=["剩餘持股"])
+    st.table(rows)
+
+    st.markdown("##### 葛蘭碧法則")
+    st.markdown("\n".join(f"- {b}" for b in t["bullets"]))
+    st.markdown(f"**{t['summary']}**")
+
+    vr = t["vol_ratio"]
+    if vr == vr:
+        st.caption(("盤中累計成交量" if t["live"] else "今日成交量") + f"約為前 5 日均量的 {vr:.0%}。"
+                   + (" " + t["big_note"] if t["big_note"] else ""))
+    if is_tw and inst is not None:
+        r = sc.institutional_recent(inst, 3)
+        if r is not None:
+            tot = r.sum()
+            st.caption(f"三大法人近 3 日合計(張):外資 {tot['foreign']:+,.0f}、投信 {tot['trust']:+,.0f}、"
+                       f"自營商 {tot['dealer']:+,.0f}(法人資料收盤後才公布)。")
+    st.caption("價位由均線、前高前低、長 K 棒與樞紐點等統計規則產生,『考慮減碼』是參考情境,不是買賣指令;"
+               "實際操作請依自己的資金與風險承受度判斷。")
 
 
 def tab_plan():
@@ -422,7 +495,9 @@ def tab_model():
         st.warning("驗證期沒有顯示可靠優勢(AUC 接近 0.5,或扣成本後不賺)。機率只當參考,別當進場依據。")
 
 
-t1, t2, t3, t4, t5 = st.tabs(["📍 進出場", "📊 價位", "⏱ 時間", "🌏 盤勢", "🤖 模型"])
+t0, t1, t2, t3, t4, t5 = st.tabs(["🛡 攻防", "📍 進出場", "📊 價位", "⏱ 時間", "🌏 盤勢", "🤖 模型"])
+with t0:
+    tab_tactics()
 with t1:
     tab_plan()
 with t2:

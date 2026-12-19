@@ -341,9 +341,9 @@ def session_cfg(symbol: str):
     return None
 
 
-def load_intraday(symbol: str, interval: str = "5m", period: str = "60d") -> pd.DataFrame:
+def load_intraday(symbol: str, interval: str = "5m", period: str = "60d", cfg=None) -> pd.DataFrame:
     """5 分 K(Yahoo 最多提供近 60 天)。index = 交易所當地時間(無時區),只保留正規盤。"""
-    cfg = session_cfg(symbol)
+    cfg = cfg or session_cfg(symbol)
     if cfg is None:
         return pd.DataFrame()
     import yfinance as yf
@@ -893,3 +893,375 @@ def run_direction_model(df, inst, macro, cost_rt, init_train: int = 750, step: i
     m["edge"] = bool(m["auc"] >= 0.53 and m["avg_trade"] > 0 and m["avg_trade"] > m["always_long"])
     m["features"] = list(groups)
     return m
+
+
+# =====================================================================
+# 持股攻防戰術:均線、葛蘭碧八大法則、攻擊/防守價位、情境操作表
+#
+#   * 價格取「目前最新價」:盤中用 5 分 K 最新價(Yahoo 可能延遲),收盤後用收盤價
+#   * 攻擊價位 = 上方最近的壓力(前高、均線、長 K 棒 3/4 與 1/2、等幅測量、樞紐點…)
+#   * 防守價位 = 下方最近的支撐(前低、均線、起漲點、樞紐點、成本價…)
+#   * 情境表依持有張數分批:每碰到一道防守就「考慮減碼」,措辭是參考,不是指令
+# =====================================================================
+CIRCLED = {1: "①", 2: "②", 3: "③", 4: "④", 5: "⑤", 6: "⑥", 7: "⑦", 8: "⑧"}
+MA_SLOPE_THR = {5: 0.002, 10: 0.0015, 20: 0.001, 60: 0.0005}   # 3 日斜率門檻
+DIR_TEXT = {"up": "向上", "down": "向下", "flat": "走平"}
+
+
+def index_symbol(symbol: str) -> str:
+    return "^TWII" if is_tw_symbol(symbol) else "^GSPC"
+
+
+def load_index_move(symbol: str):
+    """大盤(台股加權 / S&P500)最新漲跌幅。Yahoo 日線最後一根盤中就是最新價。失敗回傳 None。"""
+    import yfinance as yf
+
+    sym = index_symbol(symbol)
+    try:
+        d = yf.download(sym, period="10d", interval="1d", auto_adjust=True, progress=False)
+        d = _flatten(d).dropna(subset=["Close"])
+        if len(d) < 2:
+            return None
+        return {"symbol": sym, "name": "大盤" if sym == "^TWII" else "S&P500",
+                "chg": float(d["Close"].iloc[-1] / d["Close"].iloc[-2] - 1),
+                "date": _clean_index(d.index)[-1].date()}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def with_live_bar(df: pd.DataFrame, intra: pd.DataFrame, cfg, now):
+    """今天的日線還沒出來時,把今天的 5 分 K 彙整成一根日 K 接在後面。回傳 (df_ext, 今日盤中資料或 None, 是否盤中)。"""
+    if cfg is None or intra is None or intra.empty or now.time() < cfg.open or df.index[-1].date() >= now.date():
+        return df, None, False
+    s = split_sessions(intra).get(now.date())
+    if s is None:
+        return df, None, False
+    bar = pd.DataFrame({"Open": [float(s["Open"].iloc[0])], "High": [float(s["High"].max())],
+                        "Low": [float(s["Low"].min())], "Close": [float(s["Close"].iloc[-1])],
+                        "Volume": [float(s["Volume"].sum())]}, index=[pd.Timestamp(now.date())])
+    close_plus = (datetime.combine(now.date(), cfg.close) + timedelta(minutes=5)).time()
+    return pd.concat([df, bar]), s, now.time() < close_plus
+
+
+def _dir(series: pd.Series, back: int, thr: float):
+    r = float(series.iloc[-1] / series.iloc[-1 - back] - 1)
+    return ("up" if r > thr else "down" if r < -thr else "flat"), r
+
+
+def granville(df: pd.DataFrame, n: int, lookback: int = 5) -> dict:
+    """葛蘭碧八大法則(以 n 日均線判斷):買點 ①突破 ②假跌破 ③回測不破 ④超跌反彈;賣點 ⑤跌破 ⑥假突破 ⑦反彈不過 ⑧超漲回落。"""
+    close, high, low = df["Close"], df["High"], df["Low"]
+    ma = close.rolling(n).mean()
+    if ma.dropna().shape[0] < 40:
+        return {"n": n, "ok": False}
+    thr = MA_SLOPE_THR.get(n, 0.001)
+    cur_dir, slope = _dir(ma, 3, thr)
+    prior_dir, _ = _dir(ma.iloc[:-3], 5, thr)
+    dev = (close / ma - 1).dropna()
+    hist = dev.iloc[-250:]
+    lo_thr, hi_thr = float(hist.quantile(0.05)), float(hist.quantile(0.95))
+    c, m = close.iloc[-lookback:].values, ma.iloc[-lookback:].values
+    h, l = high.iloc[-lookback:].values, low.iloc[-lookback:].values
+    above = bool(c[-1] > m[-1])
+    dev_now = float(dev.iloc[-1])
+    bounce = bool(close.iloc[-1] >= close.iloc[-2])
+    dipped = bool((c[:-1] < m[:-1]).any())
+    popped = bool((c[:-1] > m[:-1]).any())
+    rec_below = bool((c[-4:-1] < m[-4:-1]).any())
+    rec_above = bool((c[-4:-1] > m[-4:-1]).any())
+    mv = float(m[-1])
+    hits = []
+
+    def hit(no, name, side, desc):
+        hits.append({"no": no, "mark": CIRCLED[no], "name": name, "side": side, "desc": desc})
+
+    if above and rec_below and prior_dir == "down" and cur_dir in ("flat", "up"):
+        hit(1, "突破(多頭起漲)", "buy", f"價格由下往上站回 {n} 日線 {mv:,.2f},均線由下彎轉為{DIR_TEXT[cur_dir]}")
+    if above and cur_dir == "up" and prior_dir == "up" and dipped:
+        hit(2, "假跌破", "buy", f"{n} 日線向上,近幾天曾跌破又站回 {mv:,.2f}")
+    if above and cur_dir == "up" and bool((c >= m).all()) and bool((l <= m * 1.01).any()):
+        hit(3, "回測不破", "buy", f"{n} 日線向上,回測 {mv:,.2f} 附近未跌破")
+    if dev_now <= lo_thr and bounce:
+        hit(4, "超跌反彈", "buy", f"乖離率 {dev_now:+.1%},落在近一年最低 5% 區間,出現反彈")
+    if (not above) and rec_above and prior_dir in ("up", "flat") and cur_dir in ("flat", "down"):
+        hit(5, "跌破(空頭起跌)", "sell", f"價格由上往下跌破 {n} 日線 {mv:,.2f},均線轉為{DIR_TEXT[cur_dir]}")
+    if (not above) and cur_dir == "down" and prior_dir == "down" and popped:
+        hit(6, "假突破", "sell", f"{n} 日線向下,近幾天曾站上又跌回 {mv:,.2f} 之下")
+    if (not above) and cur_dir == "down" and bool((c <= m).all()) and bool((h >= m * 0.99).any()):
+        hit(7, "反彈不過", "sell", f"{n} 日線向下,反彈到 {mv:,.2f} 附近無法站上")
+    if dev_now >= hi_thr and not bounce:
+        hit(8, "超漲回落", "sell", f"乖離率 {dev_now:+.1%},落在近一年最高 5% 區間,開始回落")
+    return {"n": n, "ok": True, "ma": mv, "dir": cur_dir, "slope3": slope, "prior_dir": prior_dir,
+            "above": above, "dev": dev_now, "hits": hits}
+
+
+def _cluster(cands: list, price: float, side: str, min_dist: float, tol: float = 0.01, max_width: float = 0.02):
+    """把相近的價位合併成一個區間。side='up' 找上方壓力,'down' 找下方支撐。"""
+    if side == "up":
+        pool = sorted([c for c in cands if c["price"] >= price * (1 + min_dist)], key=lambda c: c["price"])
+    else:
+        pool = sorted([c for c in cands if c["price"] <= price * (1 - min_dist)], key=lambda c: -c["price"])
+    out = []
+    for c in pool:
+        cl = out[-1] if out else None
+        if cl and abs(c["price"] / cl["edge"] - 1) <= tol and \
+                max(cl["hi"], c["price"]) / min(cl["lo"], c["price"]) - 1 <= max_width:
+            cl["lo"], cl["hi"] = min(cl["lo"], c["price"]), max(cl["hi"], c["price"])
+            cl["edge"] = c["price"]
+            cl["items"].append(c)
+        else:
+            out.append({"lo": c["price"], "hi": c["price"], "edge": c["price"], "items": [c]})
+    return out
+
+
+def _fmt_range(lo: float, hi: float, mk: Market) -> str:
+    a, b = mk.snap(lo, "nearest"), mk.snap(hi, "nearest")
+    f = lambda x: f"{x:,.2f}".rstrip("0").rstrip(".") if x != int(x) else f"{int(x):,}"  # noqa: E731
+    return f(a) if a == b else f"{f(a)}～{f(b)}"
+
+
+def _labels(cl: dict, k: int = 3) -> str:
+    seen, out = set(), []
+    for it in sorted(cl["items"], key=lambda i: {"base": 0, "candle": 1, "ma": 2, "swing": 3, "prev": 4}.get(i["kind"], 9)):
+        if it["label"] not in seen:
+            seen.add(it["label"])
+            out.append(it["label"])
+    return "、".join(out[:k])
+
+
+def build_tactics(symbol: str, name: str, df: pd.DataFrame, intra: pd.DataFrame, lots: int = 1,
+                  cost=None, now=None, index_move=None) -> dict:
+    """持股攻防戰術:狀態判斷、攻擊/防守價位、情境操作表、葛蘭碧法則說明。"""
+    from zoneinfo import ZoneInfo
+
+    if len(df) < 90:
+        return {"ok": False, "reason": "日線資料不足 90 天,無法判斷均線與葛蘭碧法則。"}
+    cfg = session_cfg(symbol)
+    mk = market_of(symbol)
+    now = now or datetime.now(ZoneInfo(cfg.tz if cfg else "Asia/Taipei")).replace(tzinfo=None)
+    ext, sess, live = with_live_bar(df, intra, cfg, now)
+    appended = len(ext) > len(df)
+    hist = ext.iloc[:-1] if appended else ext             # 已完成的日 K
+    cur = ext.iloc[-1]
+    price = float(cur["Close"])
+    prev_close = float(ext["Close"].iloc[-2])
+    chg = price / prev_close - 1
+    ref = hist.iloc[-1]                                    # 參考日(盤中 = 前一日;收盤後 = 今日)
+    ref_name = "前日" if appended else "今日"
+    rs = range_stats(hist)
+    atr_pct = rs["atr_pct"]
+
+    # ---- 均線與葛蘭碧 ----
+    g5, g20, g60 = granville(ext, 5), granville(ext, 20), granville(ext, 60)
+    if not (g5.get("ok") and g20.get("ok")):
+        return {"ok": False, "reason": "資料不足,無法計算均線。"}
+    ma = {n: float(ext["Close"].rolling(n).mean().iloc[-1]) for n in (5, 10, 20, 60)}
+
+    # ---- 趨勢狀態 ----
+    idx_chg = index_move["chg"] if index_move else None
+    rel = None if idx_chg is None else chg - idx_chg
+    above5 = price >= ma[5]
+    if above5 and g5["dir"] == "up" and price >= ma[20]:
+        state, state_text = "strong", "偏多"
+    elif above5:
+        state, state_text = "rebound", "反彈整理,不追高"
+    elif g5["dir"] == "down":
+        state, state_text = "weak", "弱勢,防守優先"
+    else:
+        state, state_text = "pullback", "拉回整理,觀察支撐"
+    reason = ""
+    if state != "weak" and (chg <= -0.03 or (rel is not None and rel <= -0.02)):
+        state, state_text = "weak", "弱勢,防守優先"
+        reason = "盤中跌幅大" if chg <= -0.03 else "明顯弱於大盤"
+
+    # ---- 候選價位 ----
+    cands = []
+
+    def add(p_, label, kind):
+        if p_ is not None and np.isfinite(p_) and p_ > 0:
+            cands.append({"price": float(p_), "label": label, "kind": kind})
+
+    for n in (5, 10, 20, 60):
+        add(ma[n], f"{n}日線", "ma")
+    add(ref["High"], f"{ref_name}高", "prev")
+    add(ref["Low"], f"{ref_name}低", "prev")
+    add(ref["Close"], f"{ref_name}收", "prev")
+    if appended:
+        add(cur["High"], "今日高", "prev")
+        add(cur["Low"], "今日低", "prev")
+    for n in (5, 20, 60):
+        add(hist["High"].tail(n).max(), f"近{n}日高", "swing")
+        add(hist["Low"].tail(n).min(), f"近{n}日低", "swing")
+    for k, v in pivot_levels(hist)[0].items():
+        if k != "P":
+            add(v, k, "swing")
+    # 大 K 棒:最近 3 根內漲跌幅 >= 5% 的那根
+    ret = hist["Close"].pct_change()
+    big = None
+    for i in range(1, 4):
+        if len(hist) > i and abs(ret.iloc[-i]) >= 0.05:
+            big = (hist.iloc[-i], float(hist["Close"].iloc[-i - 1]), ret.iloc[-i])
+            break
+    big_note = ""
+    if big:
+        bar, pc0, r0 = big
+        c1 = float(bar["Close"])
+        if r0 > 0:
+            add(pc0 + 0.5 * (c1 - pc0), "長紅K 1/2", "candle")
+            add(pc0 + 0.75 * (c1 - pc0), "長紅K 3/4", "candle")
+            add(pc0, "起漲點", "base")
+            add(c1 + (c1 - pc0), "等幅測量", "candle")
+            big_note = f"近期有長紅 K 棒(+{r0:.1%}),以其 1/2、3/4、起漲點與等幅測量作為攻防參考。"
+        else:
+            add(pc0 + 0.5 * (c1 - pc0), "長黑K 1/2", "candle")
+            add(pc0, "起跌點", "base")
+            big_note = f"近期有長黑 K 棒({r0:.1%}),以其 1/2 與起跌點作為壓力參考。"
+    if cost:
+        add(cost, "成本價", "base")
+
+    min_dist = max(0.008, 0.3 * atr_pct)
+    attack = _cluster(cands, price, "up", min_dist)[:3]
+    defense = _cluster(cands, price, "down", min_dist)[:5]
+    for k_ in (1.0, 2.0):                                # 上方沒壓力(創高)時,用 ATR 延伸補足
+        if len(attack) < 2:
+            v = price * (1 + k_ * atr_pct)
+            attack.append({"lo": v, "hi": v, "edge": v, "items": [{"price": v, "label": f"ATR 延伸 +{k_:g}", "kind": "swing"}]})
+    for k_ in (1.0, 1.8, 2.6):
+        if len(defense) < 3:
+            v = price * (1 - k_ * atr_pct)
+            defense.append({"lo": v, "hi": v, "edge": v, "items": [{"price": v, "label": f"ATR 延伸 -{k_:g}", "kind": "swing"}]})
+    attack.sort(key=lambda c: c["lo"])
+    defense.sort(key=lambda c: -c["hi"])
+    for cl in attack + defense:
+        cl["text"] = _fmt_range(cl["lo"], cl["hi"], mk)
+        cl["why"] = _labels(cl)
+    A = attack[:2]
+    D = defense[:2]
+
+    # ---- 情境操作表 ----
+    f1 = lambda x: _fmt_range(x, x, mk)  # noqa: E731
+    fx = lambda x: f"{x:,.2f}".rstrip("0").rstrip(".")  # noqa: E731  現價用精確價格,不對齊升降單位
+    N = max(int(lots), 0)
+    holder = N > 0
+    rows = []
+
+    def rem(k):
+        return f"{k} 張" if holder else "—"
+
+    words = {
+        "strong": ("中期轉強觀察", "繼續進攻", "偏多續抱", "正常拉回觀察", "提高警戒"),
+        "rebound": ("強勢突破,轉強觀察", "站穩才算轉強,不追價", "反彈整理,不追高", "拉回觀察", "提高警戒"),
+        "pullback": ("強勢突破,轉強觀察", "站穩才算轉強", "拉回整理,觀察支撐", "拉回觀察", "提高警戒"),
+        "weak": ("恢復進攻", "止跌觀察", "防守警戒", "", ""),
+    }[state]
+    weak = state == "weak"
+    if len(A) >= 2:
+        rows.append((f"{'站回' if weak else '突破'} {f1(A[1]['hi'])}", words[0], rem(N)))
+    if len(A) >= 1:
+        rows.append((f"{'站回' if weak else '突破'} {f1(A[0]['hi'])}" + ("" if weak else " 並站穩"), words[1], rem(N)))
+    rows.append((f"現價 {fx(price)}" if weak else f"{fx(price)}～{A[0]['text'].split('～')[0]}", words[2], rem(N)))
+
+    per_step = -(-N // 3) if N else 0                       # 每道防守減幾張(最多分 3 批)
+    need = min(3, -(-N // per_step)) if N else 1
+    n_zone = 0 if weak else max(0, min(2 if need >= 2 else 1, len(defense) - need))
+    if n_zone >= 1:
+        rows.append((f"{D[0]['text'].split('～')[-1]}～{fx(price)}", words[3], rem(N)))
+    if n_zone >= 2:
+        rows.append((f"{D[1]['text'].split('～')[-1]}～{D[0]['text'].split('～')[0]}", words[4], rem(N)))
+    triggers = defense[n_zone:n_zone + need]
+    left, trig_rows = N, []
+    for i, cl in enumerate(triggers):
+        take = min(per_step, left) if holder else 0
+        left -= take
+        why = f"({cl['why']})" if cl["why"] else ""
+        if not holder:
+            act = "轉弱,不宜進場"
+        elif left == 0:
+            act = "考慮賣出最後 1 張" if take == 1 else f"考慮全數出場(剩 {take} 張)"
+        else:
+            act = f"考慮{'再' if i else ''}減碼 {take} 張"
+        rows.append((f"有效跌破 {cl['text']}{why}", act, rem(left)))
+        trig_rows.append((cl, take, left))
+
+    # ---- 說明文字 ----
+    pl = None if not cost else price / cost - 1
+    tw_note = ""
+    lim = price_limits(prev_close, mk)
+    if lim and price >= lim[1]:
+        tw_note = "漲停"
+    elif lim and price <= lim[0]:
+        tw_note = "跌停"
+    if rel is None:
+        rel_text = ""
+    elif rel >= 0.01:
+        rel_text = "明顯強於大盤"
+    elif rel >= 0.004:
+        rel_text = "略強於大盤"
+    elif rel > -0.004:
+        rel_text = "與大盤走勢相近"
+    elif rel > -0.01:
+        rel_text = "略弱於大盤"
+    else:
+        rel_text = "明顯弱於大盤"
+    idx_text = f",{index_move['name']} {idx_chg:+.2%}" if index_move else ""
+    if live and sess is not None:
+        head = f"{sess.index[-1]:%H:%M},{name} {fx(price)} 元({chg:+.2%}){idx_text}" + (f",{rel_text}" if rel_text else "") + "。"
+    else:
+        head = f"{'今日' if appended or ref.name.date() == now.date() else '最近'}收盤 {fx(price)} 元({chg:+.2%}){'『' + tw_note + '』' if tw_note else ''}{idx_text}" \
+               + (f",{rel_text}" if rel_text else "") + "。"
+    hold_line = ""
+    if holder:
+        hold_line = f"目前持有 {N} 張" + (f",成本 {cost:,.2f},{'獲利' if pl >= 0 else '虧損'} {pl:+.2%}" if cost else "") \
+                    + f",{state_text}。"
+    elif cost is None:
+        hold_line = f"未持有(以下為關鍵價位參考),{state_text}。"
+
+    # ---- 葛蘭碧說明 ----
+    bullets = []
+    bullets.append(f"目前 5 日線推算約 {ma[5]:,.2f} 元,{DIR_TEXT[g5['dir']]};20 日線 {ma[20]:,.2f} 元{DIR_TEXT[g20['dir']]}"
+                   + (f";60 日線 {ma[60]:,.2f} 元{DIR_TEXT[g60['dir']]}" if g60.get("ok") else "") + "。")
+    for g in (g5, g20):
+        for h in g["hits"]:
+            bullets.append(f"【{g['n']}日線】{h['mark']}{h['name']}:{h['desc']}")
+    if not (g5["hits"] or g20["hits"]):
+        bullets.append("5 日線與 20 日線目前都沒有明確的葛蘭碧買賣點。")
+    weak_msg = ("站回 5 日線前,反彈容易遇到 ⑦反彈不過;若站上後又跌破且無法收復,須提防 ⑥假突破賣出訊號。"
+                if not above5 else
+                f"股價仍在 5 日線 {ma[5]:,.2f} 之上,但{reason or '走勢偏弱'};若跌破 5 日線且無法收復,須提防 ⑤跌破 / ⑥假突破賣出訊號。")
+    bullets.append({
+        "weak": weak_msg,
+        "strong": "回測 5 日線不破是 ③ 買點;若跌破 5 日線且 5 日線轉向下,須提防 ⑤ 跌破。",
+        "pullback": "站穩 5 日線(②/③ 買點)前先觀察;跌破前低視為轉弱。",
+        "rebound": "站上 5 日線但均線尚未向上,屬 ① 突破初期,要等均線走平/向上才算轉強;乖離過大須提防 ⑧ 超漲回落。",
+    }[state])
+    if price >= ma[20] and g20["dir"] == "up":
+        mid = "中期多頭反轉成立(站上 20 日線且 20 日線向上)。"
+    elif price >= ma[20] and g20["dir"] == "flat":
+        mid = "中期多頭反轉接近成立(站上 20 日線,20 日線走平)。"
+    else:
+        mid = "中期多頭反轉尚未成立(" + ("20 日線仍向下" if g20["dir"] == "down" else "價格仍在 20 日線之下") + ")。"
+    bullets.append(mid)
+    if g5["hits"] and any(h["no"] == 4 for h in g5["hits"]):
+        bullets.append("期待 ④ 超跌反彈轉為 ① 多頭起漲:需要站回 5 日線且 5 日線走平/向上。")
+
+    vol_avg = float((hist if appended else hist.iloc[:-1])["Volume"].tail(5).mean())
+    vol_ratio = float(cur["Volume"]) / vol_avg if vol_avg else float("nan")
+
+    # ---- 結語 ----
+    if holder and trig_rows:
+        parts = [f"{f1(c['lo'])}(跌破考慮{'再' if i else ''}減碼 {t} 張)" for i, (c, t, _) in enumerate(trig_rows)]
+        verb = "暫時續抱" if weak else "續抱"
+        summary = f"現在 {fx(price)} 元,{verb} {N} 張;防守看 " + "、".join(parts) + "。"
+        summary += f"站回 {f1(A[0]['hi'])} 才恢復偏多。" if weak else f"突破 {f1(A[0]['hi'])} 並站穩,偏多格局延續。"
+    else:
+        summary = (f"現在 {fx(price)} 元;站穩 {f1(A[0]['hi'])} 再觀察,跌破 {f1(D[0]['lo'])} 轉弱。")
+
+    return {
+        "ok": True, "live": live, "state": state, "state_text": state_text, "state_reason": reason,
+        "price": price, "chg": chg, "lots": N, "cost": cost, "pl": pl, "rel": rel, "limit_note": tw_note,
+        "last_time": sess.index[-1] if sess is not None else None,
+        "header": head, "hold_line": hold_line, "ma": ma,
+        "attack": attack, "defense": defense, "rows": rows, "bullets": bullets, "summary": summary,
+        "g5": g5, "g20": g20, "big_note": big_note, "vol_ratio": vol_ratio,
+        "ref_name": ref_name, "triggers": [(c["text"], t, l_) for c, t, l_ in trig_rows],
+    }
