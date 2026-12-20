@@ -211,23 +211,37 @@ def zone_status(z: dict, price: float):
 
 
 def bias_of(z: dict, price: float):
-    """依『走勢 + 現價在區間的位置』給出偏多/偏空/觀望。規則式參考,不是預測。回傳 (side, 原因)。"""
+    """給出『做多 / 做空 / 觀望』方向與時機。方向順著走勢(空頭做空、多頭做多、盤整看離哪邊近),
+    時機看現價離進場/出場區多遠。規則式參考,不是預測。回傳 (side, 原因)。"""
     t, k = z.get("trend"), z.get("status_kind")
-    if k == "stopped":
-        return "觀望", "已跌破停損,多方失效"
-    if k == "below":
-        return "觀望", "跌破進場區,等止跌"
-    if k == "in_entry":
-        if t == "空頭":
-            return "觀望", "空頭逆勢,不接刀"
-        return "做多", f"回到進場區,停損 {fnum(z['stop'])}"
+    ez, xz = wl_zone(z["entry_lo"], z["entry_hi"]), wl_zone(z["exit_lo"], z["exit_hi"])
+    long_now = f"現在可做多({ez}),停損 {fnum(z['stop'])},目標 {xz}"
+    long_wait = f"等回檔到 {ez} 再做多,停損 {fnum(z['stop'])},目標 {xz}"
+    short_now = f"現在可做空({xz}),停損站上 {fnum(z['exit_hi'])},目標 {ez}"
+    short_wait = f"等反彈到 {xz} 再做空,停損站上 {fnum(z['exit_hi'])},目標 {ez}"
+    if t == "空頭":
+        if k in ("below", "stopped"):
+            return "做空", f"已跌破支撐,不追空;等反彈到 {xz} 再做空,停損站上 {fnum(z['exit_hi'])},目標看前低"
+        return "做空", short_now if k in ("in_exit", "above_exit") else short_wait
+    if t == "多頭":
+        if k == "stopped":
+            return "觀望", f"跌破停損 {fnum(z['stop'])},多頭結構轉弱,先不做"
+        if k in ("in_exit", "above_exit"):
+            return "做多", "已在出場區不追;持有者分批出," + long_wait
+        return "做多", long_now if k == "in_entry" else long_wait
+    # 盤整:看離哪一側近
     if k in ("in_exit", "above_exit"):
-        if t == "空頭":
-            return "做空", f"空頭反彈到壓力,停損站上 {fnum(z['exit_hi'])}"
-        if t == "盤整" and k == "in_exit":
-            return "做空", f"盤整遇壓力,停損站上 {fnum(z['exit_hi'])}"
-        return "觀望", "多頭已到出場區,不追;持有者可分批出"
-    return "觀望", ("空頭,反彈到出場區才考慮做空" if t == "空頭" else "等回檔到進場區")
+        return "做空", short_now
+    if k == "in_entry":
+        return "做多", long_now
+    if k in ("stopped", "below"):
+        return "觀望", "跌破進場區,等止跌或反彈再看"
+    near_entry = (price - z["entry_hi"]) <= (z["exit_lo"] - price)
+    return ("做多", long_wait) if near_entry else ("做空", short_wait)
+
+
+def wl_zone(lo, hi):
+    return zone_text(lo, hi)
 
 
 def compute_zones(hist: pd.DataFrame, mk: Market, price=None):
