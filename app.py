@@ -62,30 +62,54 @@ import watchlist as wl  # noqa: E402
 st.set_page_config(page_title="觀察清單", page_icon="📈", layout="centered", initial_sidebar_state="collapsed")
 st.markdown(
     """<style>
-    .block-container {padding-top: 1.2rem; padding-bottom: 3rem; max-width: 780px;}
-    [data-testid="stMetricValue"] {font-size: 1.25rem;}
+    .block-container {padding-top: 2.4rem; padding-bottom: 3rem; max-width: 980px;}
+    h1 {font-size: 1.7rem !important; letter-spacing: .02em; padding-bottom: .2rem;}
+    [data-testid="stMetricValue"] {font-size: 1.2rem;}
+    [data-testid="stMetricLabel"] {opacity: .7;}
+    .stButton > button, .stFormSubmitButton > button {border-radius: 12px; font-weight: 600;}
+    [data-testid="stExpander"] {border-radius: 14px; border-color: #e4ddd5; background: #fff;}
+    textarea {border-radius: 12px !important;}
+    .sub-cap {color: #8a8178; font-size: .85rem; margin: -.4rem 0 1rem 0;}
+    .sc-grid {display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; margin: .4rem 0 1rem;}
+    .sc {background: #fff !important; border-radius: 18px; padding: 16px 16px 14px; border: 1px solid #ece6df;
+         box-shadow: 0 2px 10px rgba(70,50,30,.06); color: #2b2b2b !important;}
+    .sc-top {display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;}
+    .sc-code {font-size: 1.15rem; font-weight: 700; margin-right: 6px;}
+    .sc-name {color: #7a7068 !important; font-size: .98rem;}
+    .sc-px {text-align: right; font-size: 1.2rem; font-weight: 700; line-height: 1.2;}
+    .sc-chg {display: block; font-size: .8rem; font-weight: 600;}
+    .up {color: #d64545 !important;} .dn {color: #2f8f5b !important;} .flat {color: #888 !important;}
+    .sc-side {display: flex; align-items: center; gap: 10px; margin: 12px 0 10px;}
+    .badge {display: inline-block; padding: 3px 14px; border-radius: 999px; font-weight: 700; font-size: .95rem; letter-spacing: .06em;}
+    .b-做多 {background: #fdeaea !important; color: #c13030 !important;}
+    .b-做空 {background: #e4f4ea !important; color: #23764a !important;}
+    .b-觀望 {background: #eee !important; color: #666 !important;}
+    .sc-stat {font-size: .88rem; font-weight: 600;}
+    .s-in_entry, .s-in_exit {color: #b0432f !important;} .s-above_exit, .s-stopped {color: #8a8178 !important;}
+    .s-below {color: #b06000 !important;} .s-wait {color: #6b625a !important;}
+    .sc-row {display: grid; grid-template-columns: 1fr 1fr 0.8fr; gap: 8px; background: #faf7f3 !important; border-radius: 12px; padding: 10px 12px;}
+    .sc-row label {display: block; font-size: .72rem; color: #8a8178 !important; margin-bottom: 2px;}
+    .sc-row b {font-size: 1rem; color: #2b2b2b !important; white-space: nowrap;}
+    .sc-row b.out {color: #9b1c1c !important;} .sc-row b.stp {color: #666 !important;}
+    .sc-why {margin-top: 10px; font-size: .8rem; color: #7a7068 !important; line-height: 1.5;}
     .wl-wrap {overflow-x: auto; background: #f1f1f1; border-radius: 16px; padding: 12px 12px 14px 12px;}
     .wl-title {color: #222 !important; font-size: 1.05rem; margin: 0 0 8px 4px;}
-    table.wl {border-collapse: collapse; width: 100%; min-width: 600px; background: #fafafa !important;}
+    table.wl {border-collapse: collapse; width: 100%; min-width: 640px; background: #fafafa !important;}
     table.wl th {background: #d4a5a5 !important; color: #3b2323 !important; font-weight: 600; padding: 11px 6px;
                  border: 1px solid #b9b9b9 !important; text-align: center; font-size: .95rem; white-space: nowrap;}
     table.wl td {padding: 10px 6px; border: 1px solid #c9c9c9 !important; text-align: center; font-size: 1rem;
                  color: #222 !important; background: #fafafa !important; white-space: nowrap;}
     table.wl td.exit {color: #9b1c1c !important; font-weight: 500;}
     table.wl td.stat {white-space: normal; min-width: 96px; font-size: .88rem;}
-    table.wl span.b-做多 {color: #c62828 !important; font-weight: 700; font-size: 1rem;}
-    table.wl span.b-做空 {color: #2e7d32 !important; font-weight: 700; font-size: 1rem;}
-    table.wl span.b-觀望 {color: #666 !important; font-weight: 700; font-size: 1rem;}
     table.wl span.sub {font-size: .78rem; color: #666 !important;}
-    table.wl span.s-in_entry {color: #137333 !important; font-weight: 700;}
-    table.wl span.s-in_exit, table.wl span.s-above_exit {color: #9b1c1c !important; font-weight: 700;}
-    table.wl span.s-below {color: #b06000 !important;}
-    table.wl span.s-stopped {color: #666 !important; text-decoration: line-through;}
-    table.wl span.s-wait {color: #555 !important;}
     .wl-foot {color: #666 !important; font-size: .78rem; margin: 8px 4px 0 4px;}
+    .hero {background: linear-gradient(135deg, #fff, #f7f1ea) !important; border: 1px solid #ece6df; border-radius: 20px;
+           padding: 16px 18px; margin: .4rem 0 1rem; box-shadow: 0 2px 10px rgba(70,50,30,.06); color: #2b2b2b !important;}
+    .hero .h1 {font-size: 1.4rem; font-weight: 800;} .hero .h1 span {color: #7a7068 !important; font-weight: 500; font-size: 1.05rem; margin-left: 6px;}
+    .hero .h2 {font-size: 1.9rem; font-weight: 800; line-height: 1.2;} .hero .h2 small {font-size: .95rem; margin-left: 8px;}
+    .hero .h3 {margin-top: 8px; font-size: .88rem; color: #6b625a !important; line-height: 1.55;}
     </style>""",
-    unsafe_allow_html=True,
-)
+    unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------- 小工具
@@ -152,25 +176,25 @@ def c_backtest(symbol: str, last_date: str, cost_rt: float, horizon: int, _hist)
 
 # ---------------------------------------------------------------- 頁首與輸入
 st.title("📈 觀察清單")
-st.caption("輸入任何股票,算出『回檔進場區間』與『反彈出場區間』。資料來自 Yahoo Finance;僅供學習研究,不構成投資建議。")
+st.markdown("<div class='sub-cap'>輸入任何股票,算出進場、出場與停損價位,並建議做多或做空。資料來自 Yahoo Finance;僅供學習研究,不構成投資建議。</div>",
+            unsafe_allow_html=True)
 
 if "codes" not in st.session_state:
     st.session_state["codes"] = st.query_params.get("codes", "")
 
-
 with st.form("watch_form", border=False):
-    st.text_area("輸入股票代號或名稱(可輸入多檔,用逗號、空白或換行分開)", key="codes", height=88,
-                 placeholder="例:1303, 6215, 4566, 9921, 2451\n也可以輸入 台積電、00878、AAPL")
-    submitted = st.form_submit_button("開始分析", type="primary")
+    st.text_area("股票代號或名稱", key="codes", height=76, label_visibility="collapsed",
+                 placeholder="輸入股票代號或名稱,多檔用逗號、空白或換行分開\n例:1303, 6215, 台積電, 00878, AAPL")
+    submitted = st.form_submit_button("開始分析", type="primary", use_container_width=True)
 
-with st.expander("⚙️ 設定"):
+with st.expander("⚙️ 設定(手續費、稅率)"):
     s1, s2 = st.columns(2)
     fee_discount = s1.number_input("手續費折扣(2.8 折填 0.28)", min_value=0.05, max_value=1.0, value=1.0,
                                    step=0.01, format="%.2f")
     tax_override = s2.number_input("證交稅率 %(0=自動:個股 0.3、ETF 約 0.1)", min_value=0.0, max_value=1.0,
                                    value=0.0, step=0.05, format="%.2f")
     horizon = s1.select_slider("歷史驗證:成交後最多觀察幾個交易日", options=[10, 20, 40], value=20)
-    st.caption("成本只用在『歷史驗證』的損益計算,不影響區間價位。未計入券商每筆最低手續費(通常 20 元)與滑價。")
+    st.caption("成本只用在『歷史驗證』的損益計算,不影響價位。未計入券商每筆最低手續費(通常 20 元)與滑價。")
 
 tokens_all = wl.parse_codes(st.session_state["codes"], limit=200)
 tokens = tokens_all[:20]
@@ -215,14 +239,51 @@ def watch_table_html(rs: list) -> str:
     return "".join(out)
 
 
-hdr_l, hdr_r = st.columns([3, 1])
-hdr_l.caption(f"更新:{now_tw():%m/%d %H:%M}(台灣時間)· Yahoo 盤中資料可能有延遲,請以券商報價為準")
-if hdr_r.button("🔄 重新抓取", use_container_width=True):
+def chg_html(c) -> str:
+    if c is None or pd.isna(c):
+        return ""
+    cls = "up" if c > 0 else ("dn" if c < 0 else "flat")
+    return f"<span class='sc-chg {cls}'>{c:+.2%}</span>"
+
+
+def cards_html(rs: list) -> str:
+    e = html.escape
+    out = ["<div class='sc-grid'>"]
+    for r in rs:
+        z = r["z"]
+        short = z["bias"] == "做空"
+        sx_e = "*" if (z["est_exit"] if short else z["est_entry"]) else ""
+        sx_x = "*" if (z["est_entry"] if short else z["est_exit"]) else ""
+        in_lbl, out_lbl = ("放空進場", "回補出場") if short else (("買進", "賣出") if z["bias"] == "做多" else ("進場", "出場"))
+        out.append(
+            "<div class='sc'>"
+            f"<div class='sc-top'><div><span class='sc-code'>{e(r['code'])}</span><span class='sc-name'>{e(r['name'] or '')}</span></div>"
+            f"<div class='sc-px'>{e(wl.fnum(r['price']))}{chg_html(r['chg'])}</div></div>"
+            f"<div class='sc-side'><span class='badge b-{z['bias']}'>{e(z['bias'])}</span>"
+            f"<span class='sc-stat s-{z['t_kind']}'>{e(z['t_status'])}</span></div>"
+            "<div class='sc-row'>"
+            f"<div><label>{in_lbl}</label><b>{e(wl.zone_text(z['t_entry_lo'], z['t_entry_hi']))}{sx_e}</b></div>"
+            f"<div><label>{out_lbl}</label><b class='out'>{e(wl.tz(z['t_exit_lo'], z['t_exit_hi']))}{sx_x}</b></div>"
+            f"<div><label>停損</label><b class='stp'>{e(wl.fnum(z['t_stop']))}</b></div></div>"
+            f"<div class='sc-why'>{e(z['bias_why'])}</div></div>")
+    out.append("</div>")
+    return "".join(out)
+
+
+top_l, top_m, top_r = st.columns([3, 2, 1.3])
+top_l.markdown(f"<div class='sub-cap' style='margin:.5rem 0 0'>更新 {now_tw():%m/%d %H:%M}(台灣時間)· Yahoo 盤中可能延遲,以券商報價為準</div>",
+               unsafe_allow_html=True)
+view_mode = top_m.radio("檢視", ["卡片", "表格"], horizontal=True, label_visibility="collapsed")
+if top_r.button("🔄 重新抓取", use_container_width=True):
     st.cache_data.clear()
     st.rerun()
 
 if ok_rows:
-    st.markdown(watch_table_html(ok_rows), unsafe_allow_html=True)
+    if view_mode == "卡片":
+        st.markdown(cards_html(ok_rows), unsafe_allow_html=True)
+        st.caption("紅 = 做多、綠 = 做空(台股紅漲綠跌)。做空要確認可資券當沖或有券源。* = 附近沒有明顯價位,由波動度估計。")
+    else:
+        st.markdown(watch_table_html(ok_rows), unsafe_allow_html=True)
     with st.expander("文字版(長按複製,貼到 LINE 或備忘錄)"):
         st.code(wl.watch_text(ok_rows), language=None)
 for r in bad_rows:
@@ -233,7 +294,8 @@ if not ok_rows:
 # ---------------------------------------------------------------- 單檔詳細
 st.divider()
 labels = [f"{r['code']} {r['name']}".strip() for r in ok_rows]
-pick = st.selectbox("看單一股票的詳細分析(歷史驗證、K 線、持股攻防、當沖)", labels)
+st.markdown("### 單檔詳細分析")
+pick = st.selectbox("選擇股票", labels, label_visibility="collapsed")
 R = ok_rows[labels.index(pick)]
 
 
@@ -326,82 +388,84 @@ def render_detail(R: dict):
     hist, price, _prev, live = wl.split_live(df_all, symbol)
     swing_cost = wl.swing_cost(symbol, fee_discount, (tax_override / 100) if tax_override > 0 else None)
 
-    st.subheader(f"{code} {name}".strip())
-    m1, m2, m3 = st.columns(3)
-    m1.metric("現價", wl.fnum(price), pc(R["chg"], True))
-    m2.metric("走勢", z["trend"])
-    m3.metric("日線資料到", str(df_all.index[-1].date()))
-    st.markdown(f"**建議:{z['bias']}**({z['bias_why']})")
+    chg = R["chg"]
+    cls = ("up" if chg > 0 else ("dn" if chg < 0 else "flat")) if pd.notna(chg) else "flat"
+    st.markdown(
+        "<div class='hero'>"
+        f"<div class='h1'>{html.escape(code)}<span>{html.escape(name or '')}</span></div>"
+        f"<div class='h2'>{html.escape(wl.fnum(price))}<small class='{cls}'>{pc(chg, True) if pd.notna(chg) else ''}</small>"
+        f"<span class='badge b-{z['bias']}' style='margin-left:12px;font-size:.9rem'>{html.escape(z['bias'])}</span></div>"
+        f"<div class='h3'>走勢:{html.escape(z['trend'])}｜日線資料到 {df_all.index[-1].date()}<br>{html.escape(z['bias_why'])}</div></div>",
+        unsafe_allow_html=True)
 
-    # ---- 區間(依建議方向顯示實際操作的進場/出場/停損)----
-    short = z["bias"] == "做空"
-    c1, c2 = st.columns(2)
-    with c1:
+    def tab_zone():
+        # ---- 區間(依建議方向顯示實際操作的進場/出場/停損)----
+        short = z["bias"] == "做空"
+        c1, c2 = st.columns(2)
+        with c1:
+            if short:
+                card("做空進場區(反彈到壓力)", wl.zone_text(z["t_entry_lo"], z["t_entry_hi"]),
+                     z["exit_why"] + ("(估計)" if z["est_exit"] else ""), "#2e7d32")
+            else:
+                card("做多進場區(回檔承接)", wl.zone_text(z["t_entry_lo"], z["t_entry_hi"]),
+                     z["entry_why"] + ("(估計)" if z["est_entry"] else ("" if z["entry_strong"] else "(支撐偏弱)")), "#c62828")
+        with c2:
+            if short:
+                card("回補出場區(回落到支撐)", wl.tz(z["t_exit_lo"], z["t_exit_hi"]),
+                     "已跌破支撐,目標改看前低" if z["t_exit_lo"] is None else z["entry_why"], "#c62828")
+            else:
+                card("做多出場區(反彈獲利)", wl.tz(z["t_exit_lo"], z["t_exit_hi"]),
+                     z["exit_why"] + ("(估計)" if z["est_exit"] else ""), "#9b1c1c")
+        c3, c4 = st.columns(2)
+        with c3:
+            card("停損", wl.fnum(z["t_stop"]), ("站上就認賠" if short else "跌破就認賠") + f",自進場區中點約 {z['t_risk']:.1%}", "#666")
+        with c4:
+            rr_ok = z["t_rr"] == z["t_rr"]
+            card("報酬風險比", f"{z['t_rr']:.1f}" if rr_ok else "—",
+                 f"目標約 {z['t_reward']:+.1%}(未扣成本)" if rr_ok else "沒有明確目標價", "#333")
+        st.markdown(f"狀態:**{z['t_status']}**")
+        if z["t_rr"] == z["t_rr"] and z["t_rr"] < 1.5:
+            st.warning("報酬風險比偏低(< 1.5):進場區到出場區的空間相對於停損不夠大。")
         if short:
-            card("做空進場區(反彈到壓力)", wl.zone_text(z["t_entry_lo"], z["t_entry_hi"]),
-                 z["exit_why"] + ("(估計)" if z["est_exit"] else ""), "#2e7d32")
-        else:
-            card("做多進場區(回檔承接)", wl.zone_text(z["t_entry_lo"], z["t_entry_hi"]),
-                 z["entry_why"] + ("(估計)" if z["est_entry"] else ("" if z["entry_strong"] else "(支撐偏弱)")), "#c62828")
-    with c2:
-        if short:
-            card("回補出場區(回落到支撐)", wl.tz(z["t_exit_lo"], z["t_exit_hi"]),
-                 "已跌破支撐,目標改看前低" if z["t_exit_lo"] is None else z["entry_why"], "#c62828")
-        else:
-            card("做多出場區(反彈獲利)", wl.tz(z["t_exit_lo"], z["t_exit_hi"]),
-                 z["exit_why"] + ("(估計)" if z["est_exit"] else ""), "#9b1c1c")
-    c3, c4 = st.columns(2)
-    with c3:
-        card("停損", wl.fnum(z["t_stop"]), ("站上就認賠" if short else "跌破就認賠") + f",自進場區中點約 {z['t_risk']:.1%}", "#666")
-    with c4:
-        rr_ok = z["t_rr"] == z["t_rr"]
-        card("報酬風險比", f"{z['t_rr']:.1f}" if rr_ok else "—",
-             f"目標約 {z['t_reward']:+.1%}(未扣成本)" if rr_ok else "沒有明確目標價", "#333")
-    st.markdown(f"狀態:**{z['t_status']}**")
-    if z["t_rr"] == z["t_rr"] and z["t_rr"] < 1.5:
-        st.warning("報酬風險比偏低(< 1.5):進場區到出場區的空間相對於停損不夠大。")
-    if short:
-        st.warning("做空需確認該股可資券當沖或有券源;空頭反彈做空的勝率與報酬,下方沒有回測(下方歷史驗證是『做多回檔承接』那一側)。")
-    elif z["trend"] == "空頭":
-        st.warning("目前是空頭走勢。回檔承接在空頭裡是逆勢,支撐容易被跌破,請特別留意停損。")
-    st.plotly_chart(daily_chart(df_all, z))
+            st.warning("做空需確認該股可資券當沖或有券源;空頭反彈做空的勝率與報酬,下方沒有回測(下方歷史驗證是『做多回檔承接』那一側)。")
+        elif z["trend"] == "空頭":
+            st.warning("目前是空頭走勢。回檔承接在空頭裡是逆勢,支撐容易被跌破,請特別留意停損。")
+        st.plotly_chart(daily_chart(df_all, z))
 
-    # ---- 歷史驗證 ----
-    st.markdown("##### 『做多:回檔承接』這套區間在這檔股票的歷史表現" + ("(僅供對照,不是做空的回測)" if short else ""))
-    tr, sm = c_backtest(symbol, str(hist.index[-1].date()), swing_cost, int(horizon), hist)
-    st.caption(f"規則:每 5 天用當時的資料算一次區間;之後 {sm['horizon']} 個交易日內,價格碰到進場區間上緣才算成交,"
-               f"先碰到出場區間下緣算『達標』、先碰到停損算『停損』(同一天都碰到算停損),期限到就用收盤價出場;"
-               f"已扣來回成本約 {swing_cost:.2%}。")
-    if sm["n"] == 0:
-        st.info("歷史資料不足,無法驗證。")
-    else:
-        a, b, c, d = st.columns(4)
-        a.metric("樣本", f"{sm['n']} 次")
-        b.metric("成交率", pc(sm["fill_rate"], digits=0), f"{sm['n_fill']} 筆")
-        c.metric("成交後勝率", pc(sm["win"], digits=0))
-        d.metric("平均每筆", pc(sm["avg_net"], True))
-        if sm["n_fill"]:
-            st.caption(f"成交後:達標 {pc(sm['target'], digits=0)}、停損 {pc(sm['stop'], digits=0)}、期限到出場 {pc(sm['time'], digits=0)};"
-                       f"平均持有 {sm['avg_days']:.1f} 天。對照:同期間任意一天買進、持有 {sm['horizon']} 天的平均報酬 {pc(sm['base_avg'], True)}。")
-        if sm["n_fill"] < 15:
-            st.warning(f"成交次數只有 {sm['n_fill']} 筆,統計參考性很低。")
-        elif sm["avg_net"] <= 0:
-            st.warning("歷史上這檔股票用這套區間,扣成本後平均沒有賺。請把價位當成參考,不要當成必勝訊號。")
-        elif sm["avg_net"] <= sm["base_avg"]:
-            st.info("歷史上這套區間的平均報酬沒有比『任意一天買進持有』更好,區間的價值主要在於幫你控制停損。")
-        st.caption("樣本之間有重疊(每 5 天算一次、各看 20 天),且只有約兩年的資料,結果只能當參考;過去的表現不代表未來。")
+        # ---- 歷史驗證 ----
+        st.markdown("##### 『做多:回檔承接』這套區間在這檔股票的歷史表現" + ("(僅供對照,不是做空的回測)" if short else ""))
+        tr, sm = c_backtest(symbol, str(hist.index[-1].date()), swing_cost, int(horizon), hist)
+        st.caption(f"規則:每 5 天用當時的資料算一次區間;之後 {sm['horizon']} 個交易日內,價格碰到進場區間上緣才算成交,"
+                   f"先碰到出場區間下緣算『達標』、先碰到停損算『停損』(同一天都碰到算停損),期限到就用收盤價出場;"
+                   f"已扣來回成本約 {swing_cost:.2%}。")
+        if sm["n"] == 0:
+            st.info("歷史資料不足,無法驗證。")
+        else:
+            a, b, c, d = st.columns(4)
+            a.metric("樣本", f"{sm['n']} 次")
+            b.metric("成交率", pc(sm["fill_rate"], digits=0), f"{sm['n_fill']} 筆")
+            c.metric("成交後勝率", pc(sm["win"], digits=0))
+            d.metric("平均每筆", pc(sm["avg_net"], True))
+            if sm["n_fill"]:
+                st.caption(f"成交後:達標 {pc(sm['target'], digits=0)}、停損 {pc(sm['stop'], digits=0)}、期限到出場 {pc(sm['time'], digits=0)};"
+                           f"平均持有 {sm['avg_days']:.1f} 天。對照:同期間任意一天買進、持有 {sm['horizon']} 天的平均報酬 {pc(sm['base_avg'], True)}。")
+            if sm["n_fill"] < 15:
+                st.warning(f"成交次數只有 {sm['n_fill']} 筆,統計參考性很低。")
+            elif sm["avg_net"] <= 0:
+                st.warning("歷史上這檔股票用這套區間,扣成本後平均沒有賺。請把價位當成參考,不要當成必勝訊號。")
+            elif sm["avg_net"] <= sm["base_avg"]:
+                st.info("歷史上這套區間的平均報酬沒有比『任意一天買進持有』更好,區間的價值主要在於幫你控制停損。")
+            st.caption("樣本之間有重疊(每 5 天算一次、各看 20 天),且只有約兩年的資料,結果只能當參考;過去的表現不代表未來。")
 
     # ---- 其他分頁 ----
     intra = c_intraday(symbol)
     idx_move = c_index(symbol)
     cost_day, cost_note = None, ""
 
-    st.divider()
-    st.markdown("##### 持股與當沖(進階)")
-    d1, d2 = st.columns(2)
-    lots = d1.number_input("持有張數(0=未持有)", min_value=0, max_value=1000, value=1, step=1)
-    cost_in = d2.number_input("成本價(0=不填)", min_value=0.0, value=0.0, step=0.1, format="%.2f")
-    with st.expander("當沖設定"):
+    with st.expander("⚙️ 持股與當沖設定(張數、成本價、開盤價…)"):
+        d1, d2 = st.columns(2)
+        lots = d1.number_input("持有張數(0=未持有)", min_value=0, max_value=1000, value=1, step=1)
+        cost_in = d2.number_input("成本價(0=不填)", min_value=0.0, value=0.0, step=0.1, format="%.2f")
         e1, e2 = st.columns(2)
         open_in = e1.number_input("今日開盤價(已開盤才填,0=未開盤)", min_value=0.0, value=0.0, step=0.1, format="%.2f")
         day_tax = e2.number_input("當沖證交稅率 %(現股 0.15)", min_value=0.0, max_value=1.0, value=0.15, step=0.01, format="%.2f")
@@ -581,7 +645,9 @@ def render_detail(R: dict):
         st.bar_chart(ts["volume"].rename("成交量占比"))
         st.caption("成交量在一天中的分布(每 30 分鐘)。量集中的時段,價位較容易成交、也較容易大幅波動。")
 
-    t0, t1, t2, t3 = st.tabs(["🛡 持股攻防", "📍 當沖進出場", "📊 價位", "⏱ 時間"])
+    tz_, t0, t1, t2, t3 = st.tabs(["📍 區間與驗證", "🛡 持股攻防", "⚡ 當沖", "📊 價位", "⏱ 時間"])
+    with tz_:
+        tab_zone()
     with t0:
         tab_tactics()
     with t1:
