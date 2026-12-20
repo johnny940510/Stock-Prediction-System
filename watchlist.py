@@ -240,6 +240,40 @@ def bias_of(z: dict, price: float):
     return ("做多", long_wait) if near_entry else ("做空", short_wait)
 
 
+def add_trade_view(z: dict, P: float, mk) -> None:
+    """依建議方向換成『實際操作』的進場/出場/停損。做多 = 進場區買、出場區賣;
+    做空 = 出場區(壓力)放空、進場區(支撐)回補,停損在壓力區上方。寫進 z['t_*']。"""
+    z["t_side"] = z["bias"]
+    if z["bias"] != "做空":
+        z.update(t_entry_lo=z["entry_lo"], t_entry_hi=z["entry_hi"], t_exit_lo=z["exit_lo"], t_exit_hi=z["exit_hi"],
+                 t_stop=z["stop"], t_status=z["status"], t_kind=z["status_kind"], t_rr=z["rr"],
+                 t_risk=z["risk_pct"], t_reward=z["reward_pct"])
+        return
+    atr = z["atr_pct"]
+    stop = mk.snap(z["exit_hi"] * (1 + max(0.01, 0.4 * atr)), "up")
+    e_mid, x_mid = (z["exit_lo"] + z["exit_hi"]) / 2, (z["entry_lo"] + z["entry_hi"]) / 2
+    below = P < z["entry_lo"]                      # 已跌破支撐:回補目標改看前低,沒有現成區間
+    risk = (stop - e_mid) / e_mid
+    reward = (e_mid - x_mid) / e_mid
+    if P > stop:
+        kind, status = "stopped", "已突破停損,不空"
+    elif P > z["exit_hi"] * 1.003:
+        kind, status = "above_exit", "突破壓力區,不追空"
+    elif P >= z["exit_lo"] * 0.997:
+        kind, status = "in_exit", "已到做空區"
+    else:
+        kind, status = "wait", f"等反彈 {z['exit_lo'] / P - 1:+.1%}"
+    z.update(t_entry_lo=z["exit_lo"], t_entry_hi=z["exit_hi"],
+             t_exit_lo=None if below else z["entry_lo"], t_exit_hi=None if below else z["entry_hi"],
+             t_stop=stop, t_status=status, t_kind=kind,
+             t_rr=(reward / risk if risk > 0 and not below else float("nan")),
+             t_risk=risk, t_reward=(float("nan") if below else reward))
+
+
+def tz(lo, hi) -> str:
+    return "看前低" if lo is None else zone_text(lo, hi)
+
+
 def wl_zone(lo, hi):
     return zone_text(lo, hi)
 
@@ -305,6 +339,7 @@ def compute_zones(hist: pd.DataFrame, mk: Market, price=None):
     z["trend"] = trend_of(hist)
     z["status_kind"], z["status"] = zone_status(z, P)
     z["bias"], z["bias_why"] = bias_of(z, P)
+    add_trade_view(z, P, mk)
     return z
 
 
@@ -433,6 +468,6 @@ def watch_text(rows: list) -> str:
             lines.append(f"{r['token']}  ✗ {r['error']}")
             continue
         z = r["z"]
-        lines.append(f"{r['code']} {r['name'] or ''} 現價 {fnum(r['price'])}｜進場 {zone_text(z['entry_lo'], z['entry_hi'])}"
-                     f"｜出場 {zone_text(z['exit_lo'], z['exit_hi'])}｜停損 {fnum(z['stop'])}｜{z['status']}")
+        lines.append(f"{r['code']} {r['name'] or ''} 現價 {fnum(r['price'])}｜{z['bias']}｜進場 {zone_text(z['t_entry_lo'], z['t_entry_hi'])}"
+                     f"｜出場 {tz(z['t_exit_lo'], z['t_exit_hi'])}｜停損 {fnum(z['t_stop'])}｜{z['t_status']}")
     return "\n".join(lines)

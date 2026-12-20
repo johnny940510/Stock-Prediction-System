@@ -198,17 +198,18 @@ def watch_table_html(rs: list) -> str:
            + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
     for r in rs:
         z = r["z"]
-        star_e = "*" if z["est_entry"] else ""
-        star_x = "*" if z["est_exit"] else ""
+        short = z["bias"] == "做空"
+        star_e = "*" if (z["est_exit"] if short else z["est_entry"]) else ""
+        star_x = "*" if (z["est_entry"] if short else z["est_exit"]) else ""
         chg = f'<br><span class="sub">{r["chg"]:+.2%}</span>' if pd.notna(r["chg"]) else ""
         out.append(
             "<tr>"
             f"<td>{e(r['code'])}</td><td>{e(r['name'] or '—')}</td>"
-            f"<td>{e(wl.zone_text(z['entry_lo'], z['entry_hi']))}{star_e}</td>"
-            f"<td class='exit'>{e(wl.zone_text(z['exit_lo'], z['exit_hi']))}{star_x}</td>"
-            f"<td>{e(wl.fnum(r['price']))}{chg}</td><td>{e(wl.fnum(z['stop']))}</td>"
+            f"<td>{e(wl.zone_text(z['t_entry_lo'], z['t_entry_hi']))}{star_e}</td>"
+            f"<td class='exit'>{e(wl.tz(z['t_exit_lo'], z['t_exit_hi']))}{star_x}</td>"
+            f"<td>{e(wl.fnum(r['price']))}{chg}</td><td>{e(wl.fnum(z['t_stop']))}</td>"
             f"<td class='stat'><span class='b-{z['bias']}'>{e(z['bias'])}</span><br><span class='sub'>{e(z['bias_why'])}</span></td>"
-            f"<td class='stat'><span class='s-{z['status_kind']}'>{e(z['status'])}</span></td></tr>")
+            f"<td class='stat'><span class='s-{z['t_kind']}'>{e(z['t_status'])}</span></td></tr>")
     out.append("</table><div class='wl-foot'>進場區間 = 回檔時多個支撐重疊的位置;出場區間 = 反彈時壓力重疊的位置;"
                "停損 = 跌破代表這組支撐失效。建議 = 依走勢與現價位置的規則判斷(台股紅漲綠跌:做多紅、做空綠),不是預測,做空需確認可資券當沖或有券源。* = 附近沒有明顯價位,區間由波動度估計。</div></div>")
     return "".join(out)
@@ -305,13 +306,13 @@ def daily_chart(df_all: pd.DataFrame, z: dict) -> go.Figure:
         ma = df_all["Close"].rolling(n).mean().tail(120)
         fig.add_trace(go.Scatter(x=ma.index, y=ma, mode="lines", name=f"{n}日線", line=dict(width=1.2, color=col)))
     fig.add_hrect(y0=z["entry_lo"], y1=z["entry_hi"], fillcolor="rgba(46,125,50,0.20)", line_width=0,
-                  annotation_text=f"進場 {wl.zone_text(z['entry_lo'], z['entry_hi'])}", annotation_position="top left",
+                  annotation_text=f"{'回補' if z['t_side'] == '做空' else '做多進場'} {wl.zone_text(z['entry_lo'], z['entry_hi'])}", annotation_position="top left",
                   annotation_font_size=10)
     fig.add_hrect(y0=z["exit_lo"], y1=z["exit_hi"], fillcolor="rgba(229,57,53,0.20)", line_width=0,
-                  annotation_text=f"出場 {wl.zone_text(z['exit_lo'], z['exit_hi'])}", annotation_position="top left",
+                  annotation_text=f"{'做空進場' if z['t_side'] == '做空' else '做多出場'} {wl.zone_text(z['exit_lo'], z['exit_hi'])}", annotation_position="top left",
                   annotation_font_size=10)
-    fig.add_hline(y=z["stop"], line_dash="dash", line_color="#757575", line_width=1,
-                  annotation_text=f"停損 {wl.fnum(z['stop'])}", annotation_position="bottom left", annotation_font_size=10)
+    fig.add_hline(y=z["t_stop"], line_dash="dash", line_color="#757575", line_width=1,
+                  annotation_text=f"停損 {wl.fnum(z['t_stop'])}", annotation_position="bottom left", annotation_font_size=10)
     fig.update_layout(height=400, margin=dict(l=8, r=8, t=24, b=8), xaxis_rangeslider_visible=False,
                       legend=dict(orientation="h", y=1.08))
     return fig
@@ -330,29 +331,43 @@ def render_detail(R: dict):
     m1.metric("現價", wl.fnum(price), pc(R["chg"], True))
     m2.metric("走勢", z["trend"])
     m3.metric("日線資料到", str(df_all.index[-1].date()))
-    st.markdown(f"**建議:{z['bias']}**({z['bias_why']})　{z['status']}")
+    st.markdown(f"**建議:{z['bias']}**({z['bias_why']})")
 
-    # ---- 區間 ----
+    # ---- 區間(依建議方向顯示實際操作的進場/出場/停損)----
+    short = z["bias"] == "做空"
     c1, c2 = st.columns(2)
     with c1:
-        card("進場區間(回檔承接)", wl.zone_text(z["entry_lo"], z["entry_hi"]),
-             z["entry_why"] + ("(估計)" if z["est_entry"] else ("" if z["entry_strong"] else "(支撐偏弱)")), "#137333")
+        if short:
+            card("做空進場區(反彈到壓力)", wl.zone_text(z["t_entry_lo"], z["t_entry_hi"]),
+                 z["exit_why"] + ("(估計)" if z["est_exit"] else ""), "#2e7d32")
+        else:
+            card("做多進場區(回檔承接)", wl.zone_text(z["t_entry_lo"], z["t_entry_hi"]),
+                 z["entry_why"] + ("(估計)" if z["est_entry"] else ("" if z["entry_strong"] else "(支撐偏弱)")), "#c62828")
     with c2:
-        card("出場區間(反彈獲利)", wl.zone_text(z["exit_lo"], z["exit_hi"]),
-             z["exit_why"] + ("(估計)" if z["est_exit"] else ""), "#9b1c1c")
+        if short:
+            card("回補出場區(回落到支撐)", wl.tz(z["t_exit_lo"], z["t_exit_hi"]),
+                 "已跌破支撐,目標改看前低" if z["t_exit_lo"] is None else z["entry_why"], "#c62828")
+        else:
+            card("做多出場區(反彈獲利)", wl.tz(z["t_exit_lo"], z["t_exit_hi"]),
+                 z["exit_why"] + ("(估計)" if z["est_exit"] else ""), "#9b1c1c")
     c3, c4 = st.columns(2)
     with c3:
-        card("停損", wl.fnum(z["stop"]), f"自進場區中點約 {z['risk_pct']:.1%}", "#666")
+        card("停損", wl.fnum(z["t_stop"]), ("站上就認賠" if short else "跌破就認賠") + f",自進場區中點約 {z['t_risk']:.1%}", "#666")
     with c4:
-        card("報酬風險比", f"{z['rr']:.1f}", f"目標約 {z['reward_pct']:+.1%}(未扣成本)", "#333")
-    if z["rr"] < 1.5:
-        st.warning("報酬風險比偏低(< 1.5):這個進場區到出場區的空間相對於停損不夠大。")
-    if z["trend"] == "空頭":
-        st.warning("目前是空頭走勢(收盤在 20 日線下、20 日線在 60 日線下)。回檔承接在空頭裡是逆勢,支撐容易被跌破,請特別留意停損。")
+        rr_ok = z["t_rr"] == z["t_rr"]
+        card("報酬風險比", f"{z['t_rr']:.1f}" if rr_ok else "—",
+             f"目標約 {z['t_reward']:+.1%}(未扣成本)" if rr_ok else "沒有明確目標價", "#333")
+    st.markdown(f"狀態:**{z['t_status']}**")
+    if z["t_rr"] == z["t_rr"] and z["t_rr"] < 1.5:
+        st.warning("報酬風險比偏低(< 1.5):進場區到出場區的空間相對於停損不夠大。")
+    if short:
+        st.warning("做空需確認該股可資券當沖或有券源;空頭反彈做空的勝率與報酬,下方沒有回測(下方歷史驗證是『做多回檔承接』那一側)。")
+    elif z["trend"] == "空頭":
+        st.warning("目前是空頭走勢。回檔承接在空頭裡是逆勢,支撐容易被跌破,請特別留意停損。")
     st.plotly_chart(daily_chart(df_all, z))
 
     # ---- 歷史驗證 ----
-    st.markdown("##### 這套區間在這檔股票的歷史表現")
+    st.markdown("##### 『做多:回檔承接』這套區間在這檔股票的歷史表現" + ("(僅供對照,不是做空的回測)" if short else ""))
     tr, sm = c_backtest(symbol, str(hist.index[-1].date()), swing_cost, int(horizon), hist)
     st.caption(f"規則:每 5 天用當時的資料算一次區間;之後 {sm['horizon']} 個交易日內,價格碰到進場區間上緣才算成交,"
                f"先碰到出場區間下緣算『達標』、先碰到停損算『停損』(同一天都碰到算停損),期限到就用收盤價出場;"
