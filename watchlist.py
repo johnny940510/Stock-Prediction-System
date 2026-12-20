@@ -210,6 +210,26 @@ def zone_status(z: dict, price: float):
     return "wait", f"等回檔 {z['entry_hi'] / price - 1:+.1%}"
 
 
+def bias_of(z: dict, price: float):
+    """依『走勢 + 現價在區間的位置』給出偏多/偏空/觀望。規則式參考,不是預測。回傳 (side, 原因)。"""
+    t, k = z.get("trend"), z.get("status_kind")
+    if k == "stopped":
+        return "觀望", "已跌破停損,多方失效"
+    if k == "below":
+        return "觀望", "跌破進場區,等止跌"
+    if k == "in_entry":
+        if t == "空頭":
+            return "觀望", "空頭逆勢,不接刀"
+        return "做多", f"回到進場區,停損 {fnum(z['stop'])}"
+    if k in ("in_exit", "above_exit"):
+        if t == "空頭":
+            return "做空", f"空頭反彈到壓力,停損站上 {fnum(z['exit_hi'])}"
+        if t == "盤整" and k == "in_exit":
+            return "做空", f"盤整遇壓力,停損站上 {fnum(z['exit_hi'])}"
+        return "觀望", "多頭已到出場區,不追;持有者可分批出"
+    return "觀望", ("空頭,反彈到出場區才考慮做空" if t == "空頭" else "等回檔到進場區")
+
+
 def compute_zones(hist: pd.DataFrame, mk: Market, price=None):
     """用『已完成的日 K』算出進場區間、出場區間、停損。資料不足回傳 None。"""
     if hist is None or len(hist) < MIN_HIST:
@@ -270,6 +290,7 @@ def compute_zones(hist: pd.DataFrame, mk: Market, price=None):
          "price": P, "ref_close": float(hist["Close"].iloc[-1]), "asof": hist.index[-1].date()}
     z["trend"] = trend_of(hist)
     z["status_kind"], z["status"] = zone_status(z, P)
+    z["bias"], z["bias_why"] = bias_of(z, P)
     return z
 
 

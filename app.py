@@ -73,6 +73,9 @@ st.markdown(
                  color: #222 !important; background: #fafafa !important; white-space: nowrap;}
     table.wl td.exit {color: #9b1c1c !important; font-weight: 500;}
     table.wl td.stat {white-space: normal; min-width: 96px; font-size: .88rem;}
+    table.wl span.b-做多 {color: #c62828 !important; font-weight: 700; font-size: 1rem;}
+    table.wl span.b-做空 {color: #2e7d32 !important; font-weight: 700; font-size: 1rem;}
+    table.wl span.b-觀望 {color: #666 !important; font-weight: 700; font-size: 1rem;}
     table.wl span.sub {font-size: .78rem; color: #666 !important;}
     table.wl span.s-in_entry {color: #137333 !important; font-weight: 700;}
     table.wl span.s-in_exit, table.wl span.s-above_exit {color: #9b1c1c !important; font-weight: 700;}
@@ -155,15 +158,10 @@ if "codes" not in st.session_state:
     st.session_state["codes"] = st.query_params.get("codes", "")
 
 
-def _load_example():
-    st.session_state["codes"] = "1303, 6215, 4566, 9921, 2451"
-
-
 with st.form("watch_form", border=False):
     st.text_area("輸入股票代號或名稱(可輸入多檔,用逗號、空白或換行分開)", key="codes", height=88,
                  placeholder="例:1303, 6215, 4566, 9921, 2451\n也可以輸入 台積電、00878、AAPL")
     submitted = st.form_submit_button("開始分析", type="primary")
-st.button("載入範例清單(南亞、和椿、時碩工業、巨大、創見)", on_click=_load_example)
 
 with st.expander("⚙️ 設定"):
     s1, s2 = st.columns(2)
@@ -177,7 +175,7 @@ with st.expander("⚙️ 設定"):
 tokens_all = wl.parse_codes(st.session_state["codes"], limit=200)
 tokens = tokens_all[:20]
 if not tokens:
-    st.info("請輸入股票代號或名稱,例如 2330、台積電、AAPL,按「開始分析」;或按上方「載入範例清單」。")
+    st.info("請輸入股票代號或名稱,例如 2330、台積電、AAPL,按「開始分析」。")
     if "codes" in st.query_params:
         del st.query_params["codes"]
     st.stop()
@@ -195,7 +193,7 @@ bad_rows = [r for r in rows if not r.get("ok")]
 # ---------------------------------------------------------------- 觀察清單表格(仿你給的圖)
 def watch_table_html(rs: list) -> str:
     e = html.escape
-    head = ["股票代號", "股票名稱", "進場區間", "出場區間", "現價", "停損", "狀態"]
+    head = ["股票代號", "股票名稱", "進場區間", "出場區間", "現價", "停損", "建議", "狀態"]
     out = ['<div class="wl-wrap"><div class="wl-title">觀察清單</div><table class="wl"><tr>'
            + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
     for r in rs:
@@ -209,9 +207,10 @@ def watch_table_html(rs: list) -> str:
             f"<td>{e(wl.zone_text(z['entry_lo'], z['entry_hi']))}{star_e}</td>"
             f"<td class='exit'>{e(wl.zone_text(z['exit_lo'], z['exit_hi']))}{star_x}</td>"
             f"<td>{e(wl.fnum(r['price']))}{chg}</td><td>{e(wl.fnum(z['stop']))}</td>"
+            f"<td class='stat'><span class='b-{z['bias']}'>{e(z['bias'])}</span><br><span class='sub'>{e(z['bias_why'])}</span></td>"
             f"<td class='stat'><span class='s-{z['status_kind']}'>{e(z['status'])}</span></td></tr>")
     out.append("</table><div class='wl-foot'>進場區間 = 回檔時多個支撐重疊的位置;出場區間 = 反彈時壓力重疊的位置;"
-               "停損 = 跌破代表這組支撐失效。* = 附近沒有明顯價位,區間由波動度估計。</div></div>")
+               "停損 = 跌破代表這組支撐失效。建議 = 依走勢與現價位置的規則判斷(台股紅漲綠跌:做多紅、做空綠),不是預測,做空需確認可資券當沖或有券源。* = 附近沒有明顯價位,區間由波動度估計。</div></div>")
     return "".join(out)
 
 
@@ -331,7 +330,7 @@ def render_detail(R: dict):
     m1.metric("現價", wl.fnum(price), pc(R["chg"], True))
     m2.metric("走勢", z["trend"])
     m3.metric("日線資料到", str(df_all.index[-1].date()))
-    st.markdown(f"**{z['status']}**")
+    st.markdown(f"**建議:{z['bias']}**({z['bias_why']})　{z['status']}")
 
     # ---- 區間 ----
     c1, c2 = st.columns(2)
