@@ -1,7 +1,0 @@
-streamlit
-yfinance
-pandas>=2.1
-numpy
-plotly
-requests
-tzdata
