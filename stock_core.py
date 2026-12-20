@@ -13,27 +13,11 @@ from datetime import datetime, time, timedelta
 import numpy as np
 import pandas as pd
 import requests
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score, roc_auc_score
 
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 
-# 國際市場 / 總經代理指標(yfinance 代號)
-MACRO_TICKERS = {
-    "sp500": "^GSPC",       # 美股大盤
-    "sox": "^SOX",          # 費城半導體
-    "vix": "^VIX",          # 恐慌指數
-    "usd_idx": "DX-Y.NYB",  # 美元指數
-    "us10y": "^TNX",        # 美國 10 年期公債殖利率
-    "usdtwd": "TWD=X",      # 美元兌台幣
-    "oil": "CL=F",          # 原油
-}
-MACRO_LABELS = {
-    "sp500": "美股 S&P500", "sox": "費城半導體", "vix": "VIX 恐慌指數", "usd_idx": "美元指數",
-    "us10y": "美債10年殖利率", "usdtwd": "美元/台幣", "oil": "原油",
-}
-
 _STOCK_LIST = None  # 台股清單快取
+_STOCK_LIST_TS = 0.0
 
 
 def _clean_index(idx) -> pd.DatetimeIndex:
@@ -41,63 +25,6 @@ def _clean_index(idx) -> pd.DatetimeIndex:
     if idx.tz is not None:
         idx = idx.tz_localize(None)
     return idx.normalize()
-
-
-def load_institutional(stock_id: str, start: str, end: str | None, token: str = "") -> pd.DataFrame:
-    """三大法人買賣超(單位:股)。回傳 index=日期, 欄位 foreign / trust / dealer(買進-賣出)。"""
-    params = {
-        "dataset": "TaiwanStockInstitutionalInvestorsBuySell",
-        "data_id": stock_id,
-        "start_date": start,
-    }
-    if end:
-        params["end_date"] = end
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    r = requests.get(FINMIND_URL, params=params, headers=headers, timeout=60)
-    r.raise_for_status()
-    js = r.json()
-    if js.get("status") not in (200, None) or not js.get("data"):
-        raise RuntimeError(f"FinMind 沒有回傳資料:{js.get('msg')}")
-
-    raw = pd.DataFrame(js["data"])
-    raw["net"] = raw["buy"] - raw["sell"]
-
-    def group(name: str) -> str:
-        if name.startswith("Foreign"):
-            return "foreign"
-        if name.startswith("Investment_Trust"):
-            return "trust"
-        if name.startswith("Dealer"):
-            return "dealer"
-        return "other"
-
-    raw["grp"] = raw["name"].map(group)
-    out = raw[raw["grp"] != "other"].pivot_table(
-        index="date", columns="grp", values="net", aggfunc="sum"
-    )
-    out.index = _clean_index(out.index)
-    for k in ("foreign", "trust", "dealer"):
-        if k not in out:
-            out[k] = 0.0
-    return out[["foreign", "trust", "dealer"]].sort_index()
-
-
-def load_macro(start: str, end: str | None) -> pd.DataFrame:
-    """回傳各指標的收盤水位(欄位 = MACRO_TICKERS 的 key)。抓不到的會略過。"""
-    import yfinance as yf
-
-    raw = yf.download(
-        list(MACRO_TICKERS.values()), start=start, end=end,
-        auto_adjust=True, progress=False,
-    )["Close"]
-    inv = {v: k for k, v in MACRO_TICKERS.items()}
-    raw = raw.rename(columns=inv)
-    missing = [c for c in MACRO_TICKERS if c not in raw or raw[c].isna().all()]
-    if missing:
-        print(f"[警告] 這些總經指標抓不到,已略過:{missing}")
-    raw = raw.drop(columns=missing, errors="ignore")
-    raw.index = _clean_index(raw.index)
-    return raw.sort_index()
 
 
 def _has_data(symbol: str) -> bool:
@@ -111,12 +38,16 @@ def _has_data(symbol: str) -> bool:
 
 def tw_stock_list(token: str = "") -> pd.DataFrame:
     """FinMind 的台股清單(代號、名稱、上市/上櫃)。失敗回傳空表,不影響其他功能。"""
-    global _STOCK_LIST
-    if _STOCK_LIST is None:
+    global _STOCK_LIST, _STOCK_LIST_TS
+    import time as _time
+
+    # 成功載入就一直沿用;失敗(空表)的話 10 分鐘後再試,不要一次失敗就永遠沒有名稱
+    if _STOCK_LIST is None or (len(_STOCK_LIST) == 0 and _time.time() - _STOCK_LIST_TS > 600):
+        _STOCK_LIST_TS = _time.time()
         try:
             headers = {"Authorization": f"Bearer {token}"} if token else {}
             r = requests.get(FINMIND_URL, params={"dataset": "TaiwanStockInfo"},
-                             headers=headers, timeout=60)
+                             headers=headers, timeout=12)
             r.raise_for_status()
             df = pd.DataFrame(r.json()["data"])
             _STOCK_LIST = (df.drop_duplicates("stock_id")[["stock_id", "stock_name", "type"]]
@@ -136,133 +67,6 @@ def _tw_symbol(code: str, token: str) -> str | None:
         if _has_data(code + suf):
             return code + suf
     return None
-
-
-def rsi(close: pd.Series, n: int = 14) -> pd.Series:
-    d = close.diff()
-    up = d.clip(lower=0).rolling(n).mean()
-    down = (-d.clip(upper=0)).rolling(n).mean()
-    return 100 - 100 / (1 + up / down)
-
-
-def price_features(df: pd.DataFrame) -> pd.DataFrame:
-    c, v = df["Close"], df["Volume"]
-    f = pd.DataFrame(index=df.index)
-    f["ret_1"] = c.pct_change()
-    f["ret_5"] = c.pct_change(5)
-    f["ret_10"] = c.pct_change(10)
-    f["ma5_ratio"] = c / c.rolling(5).mean() - 1
-    f["ma20_ratio"] = c / c.rolling(20).mean() - 1
-    f["ma60_ratio"] = c / c.rolling(60).mean() - 1
-    f["volatility_20"] = f["ret_1"].rolling(20).std()
-    f["rsi_14"] = rsi(c)
-    macd = c.ewm(span=12).mean() - c.ewm(span=26).mean()
-    f["macd_hist"] = (macd - macd.ewm(span=9).mean()) / c
-    f["vol_ratio"] = v / v.rolling(20).mean()
-    return f.replace([np.inf, -np.inf], np.nan)
-
-
-def inst_features(inst: pd.DataFrame, volume: pd.Series) -> pd.DataFrame:
-    """法人買賣超 / 當日成交量,避免數值隨股價與成交量規模漂移。"""
-    net = inst.reindex(volume.index)
-    f = pd.DataFrame(index=volume.index)
-    for k in ("foreign", "trust", "dealer"):
-        f[f"{k}_net_ratio"] = net[k] / volume
-    f["total_net_ratio"] = net.sum(axis=1, min_count=3) / volume
-    f["foreign_5d"] = f["foreign_net_ratio"].rolling(5).sum()
-    f["trust_5d"] = f["trust_net_ratio"].rolling(5).sum()
-    return f.replace([np.inf, -np.inf], np.nan)
-
-
-def macro_features(macro: pd.DataFrame, idx: pd.DatetimeIndex) -> pd.DataFrame:
-    # 先把水位對齊到「本檔股票的交易日曆」(休市日用前值),再算變化,避免日曆錯位
-    lv = macro.reindex(macro.index.union(idx)).ffill().reindex(idx)
-    f = pd.DataFrame(index=idx)
-    for k in lv.columns:
-        if k == "us10y":                      # 殖利率用差分
-            f[f"{k}_chg1"] = lv[k].diff()
-            f[f"{k}_chg5"] = lv[k].diff(5)
-        else:
-            f[f"{k}_ret1"] = lv[k].pct_change()
-            f[f"{k}_ret5"] = lv[k].pct_change(5)
-    if "vix" in lv:
-        f["vix_level"] = lv["vix"]
-    return f.replace([np.inf, -np.inf], np.nan)
-
-
-def make_model() -> RandomForestClassifier:
-    return RandomForestClassifier(
-        n_estimators=150, max_depth=5, min_samples_leaf=20,
-        random_state=42, n_jobs=-1,
-    )
-
-
-def walk_forward(data: pd.DataFrame, cols: list[str], init_train: int = 750,
-                 step: int = 20, gap: int = 1, window: int | None = None) -> pd.Series:
-    """
-    滾動式驗證:
-        |---- 訓練(過去) ----| gap |-- 測試 step 天 --|
-        往後滑動 step 天,重新訓練,再測下一段……直到資料結束。
-    window=None → 擴張視窗(用所有過去資料);window=N → 只用最近 N 天(滾動視窗)。
-    回傳每個測試日「隔天上漲」的預測機率。
-    """
-    proba = pd.Series(np.nan, index=data.index)
-    n = len(data)
-    if n <= init_train + step:
-        raise ValueError(f"資料只有 {n} 筆,不夠做 walk-forward(init_train={init_train})")
-
-    i = init_train
-    while i < n:
-        train_end = i - gap
-        train_start = 0 if window is None else max(0, train_end - window)
-        tr, te = data.iloc[train_start:train_end], data.iloc[i:i + step]
-        if tr["y"].nunique() == 2:
-            model = make_model().fit(tr[cols], tr["y"])
-            proba.iloc[i:i + len(te)] = model.predict_proba(te[cols])[:, 1]
-        i += step
-    return proba.dropna()
-
-
-def build_daytrade_dataset(df, inst=None, macro=None):
-    """
-    預測「開盤買、收盤賣」會不會賺(收盤 > 開盤)。
-    決策時間點是開盤前,所以所有特徵都只用到『前一個交易日』為止(全部 shift(1)):
-      價量指標、前一天的法人買賣超、前一晚的美股/總經。
-    回傳 data、groups、latest(最新一筆特徵,用來預測下一個交易日)。
-    """
-    idx = df.index
-    blocks = {"price": price_features(df)}
-    if inst is not None:
-        blocks["inst"] = inst_features(inst, df["Volume"])
-    if macro is not None and not macro.empty:
-        blocks["macro"] = macro_features(macro, idx)
-    groups = {k: list(v.columns) for k, v in blocks.items()}
-    X = pd.concat([b.shift(1) for b in blocks.values()], axis=1)
-    latest = pd.concat([b.iloc[[-1]] for b in blocks.values()], axis=1)
-    intraday = (df["Close"] / df["Open"] - 1).replace([np.inf, -np.inf], np.nan)
-    data = (X.join((intraday > 0).astype(int).rename("y"))
-             .join(intraday.rename("next_ret")).dropna())
-    return data, groups, latest
-
-
-def evaluate_daytrade(data: pd.DataFrame, proba: pd.Series, cost_rt: float) -> dict:
-    y, r = data.loc[proba.index, "y"], data.loc[proba.index, "next_ret"]
-    go = proba > 0.5                       # 模型說會漲才進場(開盤買、收盤賣)
-    net = r - cost_rt
-    try:
-        auc = roc_auc_score(y, proba)
-    except ValueError:
-        auc = np.nan
-    return {
-        "days": len(y),
-        "auc": auc,
-        "acc": accuracy_score(y, go.astype(int)),
-        "base": max(y.mean(), 1 - y.mean()),
-        "n_trades": int(go.sum()),
-        "win": float((net[go] > 0).mean()) if go.any() else np.nan,
-        "avg_trade": float(net[go].mean()) if go.any() else np.nan,
-        "always_long": float(net.mean()),   # 對照:不看模型、每天都做多
-    }
 
 
 # =====================================================================
@@ -289,7 +93,7 @@ def _load_price_finmind(code: str, start: str, end, token: str = "") -> pd.DataF
     if end:
         params["end_date"] = end
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    r = requests.get(FINMIND_URL, params=params, headers=headers, timeout=60)
+    r = requests.get(FINMIND_URL, params=params, headers=headers, timeout=15)
     r.raise_for_status()
     js = r.json()
     if not js.get("data"):
@@ -301,13 +105,13 @@ def _load_price_finmind(code: str, start: str, end, token: str = "") -> pd.DataF
     return df[df["Close"] > 0].sort_index()
 
 
-def load_price(ticker: str, start: str, end=None, token: str = "") -> pd.DataFrame:
-    """日線 OHLCV。先用 yfinance,台股失敗時改用 FinMind。"""
+def load_price(ticker: str, start: str, end=None, token: str = "", fallback: bool = True) -> pd.DataFrame:
+    """日線 OHLCV(未還原權息,和券商 K 線的價位一致)。先用 yfinance;fallback=True 時台股失敗再試 FinMind。"""
     import yfinance as yf
 
     err = None
     try:
-        df = yf.download(ticker, start=start, end=end, auto_adjust=True, progress=False)
+        df = yf.download(ticker, start=start, end=end, auto_adjust=False, progress=False)
         if df is not None and not df.empty:
             df = _flatten(df)
             df.index = _clean_index(df.index)
@@ -315,7 +119,7 @@ def load_price(ticker: str, start: str, end=None, token: str = "") -> pd.DataFra
             return df[df["Close"] > 0]
     except Exception as e:  # noqa: BLE001
         err = e
-    if is_tw_symbol(ticker):
+    if fallback and is_tw_symbol(ticker):
         return _load_price_finmind(ticker.split(".")[0], start, end, token)
     raise ValueError(f"抓不到 {ticker} 的資料" + (f"({err})" if err else ""))
 
@@ -349,7 +153,7 @@ def load_intraday(symbol: str, interval: str = "5m", period: str = "60d", cfg=No
     import yfinance as yf
 
     try:
-        df = yf.download(symbol, period=period, interval=interval, auto_adjust=True, progress=False)
+        df = yf.download(symbol, period=period, interval=interval, auto_adjust=False, progress=False)
     except Exception:  # noqa: BLE001
         return pd.DataFrame()
     if df is None or df.empty:
@@ -527,30 +331,6 @@ def nearest_level(price: float, levels: dict, tol: float = 0.0025) -> str:
 # =====================================================================
 # 籌碼與國際盤
 # =====================================================================
-def institutional_recent(inst, n: int = 5):
-    """最近 n 日三大法人買賣超(張)。沒有資料回傳 None。"""
-    if inst is None or len(inst) == 0:
-        return None
-    t = (inst.tail(n) / 1000).copy()
-    t["total"] = t.sum(axis=1)
-    return t
-
-
-def macro_overnight(macro):
-    """最新一筆國際市場/總經指標與單日變化。"""
-    if macro is None or len(macro) == 0:
-        return None
-    rows = []
-    for k in macro.columns:
-        s = macro[k].dropna()
-        if len(s) < 2:
-            continue
-        last, prev = float(s.iloc[-1]), float(s.iloc[-2])
-        is_yield = k == "us10y"
-        rows.append({"name": MACRO_LABELS.get(k, k), "last": last,
-                     "chg": last - prev if is_yield else last / prev - 1,
-                     "is_pct": not is_yield, "date": s.index[-1].date()})
-    return pd.DataFrame(rows)
 
 
 # =====================================================================
@@ -880,19 +660,6 @@ def build_plan(symbol: str, df: pd.DataFrame, intra: pd.DataFrame, p: OrbParams,
 # =====================================================================
 # 開盤前方向模型(選用,較慢)
 # =====================================================================
-def run_direction_model(df, inst, macro, cost_rt, init_train: int = 750, step: int = 120):
-    data, groups, latest = build_daytrade_dataset(df, inst, macro)
-    if len(data) < 300:
-        return None
-    cols = [c for g in groups.values() for c in g]
-    proba = walk_forward(data, cols, min(init_train, len(data) // 2), step, gap=0)
-    m = evaluate_daytrade(data, proba, cost_rt)
-    m["p_today"] = None
-    if not latest[cols].isna().any(axis=None):
-        m["p_today"] = float(make_model().fit(data[cols], data["y"]).predict_proba(latest[cols])[0][1])
-    m["edge"] = bool(m["auc"] >= 0.53 and m["avg_trade"] > 0 and m["avg_trade"] > m["always_long"])
-    m["features"] = list(groups)
-    return m
 
 
 # =====================================================================

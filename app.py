@@ -1,27 +1,85 @@
 """
-app.py — 股票攻防與當沖參考(Streamlit 網頁版,手機瀏覽器可用)
-執行:streamlit run app.py
-僅供學習研究,不構成投資建議。
+app.py — 觀察清單(任意股號 → 進場區間 / 出場區間)+ 單檔詳細分析
+資料只用 Yahoo Finance;手機瀏覽器可用。僅供學習研究,不構成投資建議。
+
+啟動方式(三選一):
+  1. 直接在 VS Code 按 Run,或在終端機執行  python app.py   ← 會自動補裝套件並開啟網頁
+  2. streamlit run app.py
+  3. 部署到 Streamlit Community Cloud(見 README.md)
 """
-from __future__ import annotations
-
-import html
+# ======================================================================
+# 啟動器:放在最前面、不依賴 streamlit,所以即使還沒安裝 streamlit 也能執行
+# ======================================================================
+import importlib.util
 import os
-from datetime import date, timedelta
+import subprocess
+import sys
 
-import pandas as pd
-import plotly.graph_objects as go
-import streamlit as st
+_REQUIRED = {"streamlit": "streamlit", "yfinance": "yfinance", "pandas": "pandas", "numpy": "numpy",
+             "plotly": "plotly", "requests": "requests", "tzdata": "tzdata"}
 
-import stock_core as sc
 
-st.set_page_config(page_title="股票攻防", page_icon="📈", layout="centered",
-                   initial_sidebar_state="collapsed")
+def _launched_by_streamlit() -> bool:
+    try:
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+        return get_script_run_ctx() is not None
+    except Exception:  # noqa: BLE001  streamlit 還沒裝或不在 streamlit 裡面
+        return False
+
+
+if __name__ == "__main__" and not _launched_by_streamlit():
+    missing = [pkg for mod, pkg in _REQUIRED.items() if importlib.util.find_spec(mod) is None]
+    if missing:
+        print("缺少這些套件:", ", ".join(missing))
+        ans = input("要現在自動安裝嗎?(直接按 Enter = 安裝,輸入 n = 取消):").strip().lower()
+        if ans == "n":
+            print("已取消。手動安裝指令:")
+            print(f'  "{sys.executable}" -m pip install ' + " ".join(missing))
+            sys.exit(1)
+        code = subprocess.call([sys.executable, "-m", "pip", "install", *missing])
+        if code != 0:
+            print("安裝失敗,請把上面的錯誤訊息貼給我。")
+            sys.exit(code)
+    print("啟動網頁版中,瀏覽器會自動開啟(關閉請按 Ctrl+C)。")
+    print("若出現『Email:』,直接按 Enter 跳過即可。")
+    sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", os.path.abspath(__file__)]))
+
+# ======================================================================
+# 以下才是網頁程式
+# ======================================================================
+
+import html  # noqa: E402
+from datetime import date, datetime, timedelta  # noqa: E402
+
+import pandas as pd  # noqa: E402
+import plotly.graph_objects as go  # noqa: E402
+import streamlit as st  # noqa: E402
+
+import stock_core as sc  # noqa: E402
+import watchlist as wl  # noqa: E402
+
+st.set_page_config(page_title="觀察清單", page_icon="📈", layout="centered", initial_sidebar_state="collapsed")
 st.markdown(
     """<style>
-    .block-container {padding-top: 1.2rem; padding-bottom: 3rem; max-width: 760px;}
-    [data-testid="stMetricValue"] {font-size: 1.3rem;}
-    table {font-size: 0.88rem;}
+    .block-container {padding-top: 1.2rem; padding-bottom: 3rem; max-width: 780px;}
+    [data-testid="stMetricValue"] {font-size: 1.25rem;}
+    .wl-wrap {overflow-x: auto; background: #f1f1f1; border-radius: 16px; padding: 12px 12px 14px 12px;}
+    .wl-title {color: #222 !important; font-size: 1.05rem; margin: 0 0 8px 4px;}
+    table.wl {border-collapse: collapse; width: 100%; min-width: 600px; background: #fafafa !important;}
+    table.wl th {background: #d4a5a5 !important; color: #3b2323 !important; font-weight: 600; padding: 11px 6px;
+                 border: 1px solid #b9b9b9 !important; text-align: center; font-size: .95rem; white-space: nowrap;}
+    table.wl td {padding: 10px 6px; border: 1px solid #c9c9c9 !important; text-align: center; font-size: 1rem;
+                 color: #222 !important; background: #fafafa !important; white-space: nowrap;}
+    table.wl td.exit {color: #9b1c1c !important; font-weight: 500;}
+    table.wl td.stat {white-space: normal; min-width: 96px; font-size: .88rem;}
+    table.wl span.sub {font-size: .78rem; color: #666 !important;}
+    table.wl span.s-in_entry {color: #137333 !important; font-weight: 700;}
+    table.wl span.s-in_exit, table.wl span.s-above_exit {color: #9b1c1c !important; font-weight: 700;}
+    table.wl span.s-below {color: #b06000 !important;}
+    table.wl span.s-stopped {color: #666 !important; text-decoration: line-through;}
+    table.wl span.s-wait {color: #555 !important;}
+    .wl-foot {color: #666 !important; font-size: .78rem; margin: 8px 4px 0 4px;}
     </style>""",
     unsafe_allow_html=True,
 )
@@ -33,12 +91,12 @@ def secret(name: str, default: str = "") -> str:
         v = st.secrets.get(name, None)
         if v:
             return str(v)
-    except Exception:  # 沒有 secrets 檔時會丟例外
+    except Exception:  # noqa: BLE001  沒有 secrets 檔時會丟例外
         pass
     return os.environ.get(name, default)
 
 
-TOKEN = secret("FINMIND_TOKEN")
+FINMIND_TOKEN = secret("FINMIND_TOKEN")      # 選填:只用來查中文名稱,可不填
 
 
 def fp(x) -> str:
@@ -51,36 +109,24 @@ def pc(x, signed: bool = False, digits: int = 2) -> str:
     return f"{x:+.{digits}%}" if signed else f"{x:.{digits}%}"
 
 
-# ---------------------------------------------------------------- 快取的資料載入
-@st.cache_data(ttl=3600, show_spinner=False)
-def c_candidates(text: str, token: str):
-    return sc.find_candidates(text, token)
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def c_symbol(key: str, token: str):
-    return sc.to_symbol(key, token)
-
-
-@st.cache_data(ttl=1800, show_spinner=False)
-def c_daily(symbol: str, start: str, token: str):
-    return sc.load_price(symbol, start, None, token)
-
-
-@st.cache_data(ttl=900, show_spinner=False)
-def c_inst(code: str, start: str, token: str):
+def now_tw() -> datetime:
     try:
-        return sc.load_institutional(code, start, None, token)
-    except Exception:
-        return None
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("Asia/Taipei"))
+    except Exception:  # noqa: BLE001
+        return datetime.now()
 
 
-@st.cache_data(ttl=900, show_spinner=False)
-def c_macro(start: str):
-    try:
-        return sc.load_macro(start, None)
-    except Exception:
-        return None
+# ---------------------------------------------------------------- 快取的資料載入(都只用 Yahoo)
+@st.cache_data(ttl=300, show_spinner=False)
+def c_watch(tokens: tuple, finmind_token: str, start: str):
+    return wl.analyze_many(list(tokens), finmind_token, start)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def c_daily(symbol: str, start: str):
+    return sc.load_price(symbol, start, None, "", fallback=False)
 
 
 @st.cache_data(ttl=120, show_spinner=False)
@@ -92,101 +138,115 @@ def c_intraday(symbol: str):
 def c_index(symbol: str):
     try:
         return sc.load_index_move(symbol)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def c_model(symbol: str, last_date: str, cost_rt: float, _df, _inst, _macro):
-    return sc.run_direction_model(_df, _inst, _macro, cost_rt)
+def c_backtest(symbol: str, last_date: str, cost_rt: float, horizon: int, _hist):
+    return wl.backtest_zones(_hist, sc.market_of(symbol), cost_rt, horizon=horizon)
 
 
-# ---------------------------------------------------------------- 輸入區
-st.title("📈 股票攻防與當沖參考")
-st.caption("持股攻防價位、葛蘭碧法則、當沖進出場價位(規則式)。僅供學習研究,不構成投資建議。")
+# ---------------------------------------------------------------- 頁首與輸入
+st.title("📈 觀察清單")
+st.caption("輸入任何股票,算出『回檔進場區間』與『反彈出場區間』。資料來自 Yahoo Finance;僅供學習研究,不構成投資建議。")
 
-text = st.text_input("股票代號或名稱", placeholder="例:2330、台積電、AAPL")
+if "codes" not in st.session_state:
+    st.session_state["codes"] = st.query_params.get("codes", "")
+
+
+def _load_example():
+    st.session_state["codes"] = "1303, 6215, 4566, 9921, 2451"
+
+
+with st.form("watch_form", border=False):
+    st.text_area("輸入股票代號或名稱(可輸入多檔,用逗號、空白或換行分開)", key="codes", height=88,
+                 placeholder="例:1303, 6215, 4566, 9921, 2451\n也可以輸入 台積電、00878、AAPL")
+    submitted = st.form_submit_button("開始分析", type="primary")
+st.button("載入範例清單(南亞、和椿、時碩工業、巨大、創見)", on_click=_load_example)
 
 with st.expander("⚙️ 設定"):
-    c1, c2 = st.columns(2)
-    open_in = c1.number_input("今日開盤價(已開盤才填,0=未開盤)", min_value=0.0, value=0.0,
-                              step=0.1, format="%.2f")
-    fee_discount = c2.number_input("手續費折扣(2.8 折填 0.28)", min_value=0.05, max_value=1.0,
-                                   value=1.0, step=0.01, format="%.2f")
-    tax_pct = c1.number_input("當沖證交稅率(%)", min_value=0.0, max_value=1.0, value=0.15,
-                              step=0.01, format="%.2f")
-    allow_short = c2.checkbox("包含放空(先賣後買)", value=True)
-    lots = c1.number_input("持有張數(0=未持有)", min_value=0, max_value=1000, value=1, step=1)
-    cost_in = c2.number_input("成本價(0=不填)", min_value=0.0, value=0.0, step=0.1, format="%.2f")
-    or_minutes = c1.select_slider("開盤區間(分鐘)", options=[5, 10, 15, 30], value=15)
-    r_mult = c2.select_slider("目標報酬風險比(R)", options=[1.0, 1.5, 2.0, 3.0], value=1.5)
-    exit_before = c1.select_slider("強制出場:收盤前幾分鐘", options=[30, 20, 15, 10], value=15)
-    run_model = c2.checkbox("執行 AI 方向模型(較慢)", value=False)
-    st.caption("放空需確認該股票可『資券當沖』或有券源;ETF 的證交稅率與個股不同,請自行調整。")
+    s1, s2 = st.columns(2)
+    fee_discount = s1.number_input("手續費折扣(2.8 折填 0.28)", min_value=0.05, max_value=1.0, value=1.0,
+                                   step=0.01, format="%.2f")
+    tax_override = s2.number_input("證交稅率 %(0=自動:個股 0.3、ETF 約 0.1)", min_value=0.0, max_value=1.0,
+                                   value=0.0, step=0.05, format="%.2f")
+    horizon = s1.select_slider("歷史驗證:成交後最多觀察幾個交易日", options=[10, 20, 40], value=20)
+    st.caption("成本只用在『歷史驗證』的損益計算,不影響區間價位。未計入券商每筆最低手續費(通常 20 元)與滑價。")
 
-if not text.strip():
-    st.info("輸入股票代號或名稱開始分析,例如 2330、台積電、AAPL。")
+tokens_all = wl.parse_codes(st.session_state["codes"], limit=200)
+tokens = tokens_all[:20]
+if not tokens:
+    st.info("請輸入股票代號或名稱,例如 2330、台積電、AAPL,按「開始分析」;或按上方「載入範例清單」。")
+    if "codes" in st.query_params:
+        del st.query_params["codes"]
+    st.stop()
+if len(tokens_all) > 20:
+    st.warning(f"一次最多分析 20 檔,已取前 20 檔(多出 {len(tokens_all) - 20} 檔未分析)。")
+st.query_params["codes"] = ",".join(tokens)         # 把清單放進網址,手機加書籤就能保存
+
+start = (date.today() - timedelta(days=int(365 * 4.2))).isoformat()
+with st.spinner(f"抓取 {len(tokens)} 檔行情中…"):
+    rows = c_watch(tuple(tokens), FINMIND_TOKEN, start)
+ok_rows = [r for r in rows if r.get("ok")]
+bad_rows = [r for r in rows if not r.get("ok")]
+
+
+# ---------------------------------------------------------------- 觀察清單表格(仿你給的圖)
+def watch_table_html(rs: list) -> str:
+    e = html.escape
+    head = ["股票代號", "股票名稱", "進場區間", "出場區間", "現價", "停損", "狀態"]
+    out = ['<div class="wl-wrap"><div class="wl-title">觀察清單</div><table class="wl"><tr>'
+           + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
+    for r in rs:
+        z = r["z"]
+        star_e = "*" if z["est_entry"] else ""
+        star_x = "*" if z["est_exit"] else ""
+        chg = f'<br><span class="sub">{r["chg"]:+.2%}</span>' if pd.notna(r["chg"]) else ""
+        out.append(
+            "<tr>"
+            f"<td>{e(r['code'])}</td><td>{e(r['name'] or '—')}</td>"
+            f"<td>{e(wl.zone_text(z['entry_lo'], z['entry_hi']))}{star_e}</td>"
+            f"<td class='exit'>{e(wl.zone_text(z['exit_lo'], z['exit_hi']))}{star_x}</td>"
+            f"<td>{e(wl.fnum(r['price']))}{chg}</td><td>{e(wl.fnum(z['stop']))}</td>"
+            f"<td class='stat'><span class='s-{z['status_kind']}'>{e(z['status'])}</span></td></tr>")
+    out.append("</table><div class='wl-foot'>進場區間 = 回檔時多個支撐重疊的位置;出場區間 = 反彈時壓力重疊的位置;"
+               "停損 = 跌破代表這組支撐失效。* = 附近沒有明顯價位,區間由波動度估計。</div></div>")
+    return "".join(out)
+
+
+hdr_l, hdr_r = st.columns([3, 1])
+hdr_l.caption(f"更新:{now_tw():%m/%d %H:%M}(台灣時間)· Yahoo 盤中資料可能有延遲,請以券商報價為準")
+if hdr_r.button("🔄 重新抓取", use_container_width=True):
+    st.cache_data.clear()
+    st.rerun()
+
+if ok_rows:
+    st.markdown(watch_table_html(ok_rows), unsafe_allow_html=True)
+    with st.expander("文字版(長按複製,貼到 LINE 或備忘錄)"):
+        st.code(wl.watch_text(ok_rows), language=None)
+for r in bad_rows:
+    st.warning(f"**{r['token']}**:{r['error']}")
+if not ok_rows:
     st.stop()
 
-cands = c_candidates(text.strip(), TOKEN)
-if not cands:
-    st.error("找不到這支股票,請確認代號或名稱。")
-    st.stop()
-if len(cands) > 1:
-    labels = [lab for _, lab in cands]
-    pick = st.selectbox("找到多檔,請選擇", labels)
-    key = cands[labels.index(pick)][0]
-    label = pick
-else:
-    key, label = cands[0]
-
-symbol = c_symbol(key, TOKEN)
-if not symbol:
-    st.error(f"抓不到 {label} 的行情,請確認代號。")
-    st.stop()
-
-# ---------------------------------------------------------------- 載入資料
-start = (date.today() - timedelta(days=365 * 9)).isoformat()
-try:
-    with st.spinner("載入資料中…"):
-        df = c_daily(symbol, start, TOKEN)
-except Exception as e:  # noqa: BLE001
-    st.error(f"抓不到日線資料:{e}")
-    st.stop()
-
-is_tw = sc.is_tw_symbol(symbol)
-if is_tw:
-    df = sc.drop_unfinished_bar(df)
-if len(df) < 120:
-    st.error(f"{symbol} 只有 {len(df)} 天資料,太少無法分析。")
-    st.stop()
-
-inst = c_inst(symbol.split(".")[0], start, TOKEN) if is_tw else None
-macro = c_macro(start)
-intra = c_intraday(symbol)
-
-cost_rt, cost_note = sc.roundtrip_cost(is_tw, fee_discount, tax_pct / 100)
-mk = sc.market_of(symbol)
-params = sc.OrbParams(or_minutes=int(or_minutes), r_multiple=float(r_mult),
-                      exit_before_close=int(exit_before),
-                      entry_cutoff_before_close=max(60, int(exit_before)),
-                      allow_short=bool(allow_short))
-open_price = float(open_in) if open_in and open_in > 0 else None
-plan = sc.build_plan(symbol, df, intra, params, cost_rt, open_price)
-idx_move = c_index(symbol)
-short_name = label.split(" ", 1)[1] if " " in label else symbol
-tactics = sc.build_tactics(symbol, short_name, df, intra, int(lots),
-                           float(cost_in) if cost_in and cost_in > 0 else None, index_move=idx_move)
-
-last, prev = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
-st.subheader(f"{label}({symbol})" if label != symbol else symbol)
-m1, m2, m3 = st.columns(3)
-m1.metric("最近收盤", fp(last), pc(last / prev - 1, True))
-m2.metric("日線資料到", str(df.index[-1].date()))
-m3.metric("當沖來回成本", pc(cost_rt, digits=3))
+# ---------------------------------------------------------------- 單檔詳細
+st.divider()
+labels = [f"{r['code']} {r['name']}".strip() for r in ok_rows]
+pick = st.selectbox("看單一股票的詳細分析(歷史驗證、K 線、持股攻防、當沖)", labels)
+R = ok_rows[labels.index(pick)]
 
 
-# ---------------------------------------------------------------- 各分頁
+def card(label: str, value: str, note: str, color: str):
+    st.markdown(
+        "<div style='padding:.55rem .8rem;border:1px solid rgba(128,128,128,.3);border-radius:.8rem;"
+        "margin-bottom:.5rem'>"
+        f"<div style='font-size:.8rem;opacity:.7'>{html.escape(label)}</div>"
+        f"<div style='font-size:1.5rem;font-weight:700;color:{color}'>{html.escape(value)}</div>"
+        f"<div style='font-size:.75rem;opacity:.7'>{html.escape(note)}</div></div>",
+        unsafe_allow_html=True)
+
+
 def plan_table(pl: dict, levels: dict) -> pd.DataFrame:
     e = pl["entry"]
 
@@ -195,13 +255,13 @@ def plan_table(pl: dict, levels: dict) -> pd.DataFrame:
                 "距進場": "—" if price == e else pc(price / e - 1, True),
                 "附近價位": sc.nearest_level(price, levels)}
 
-    rows = [row("進場價", e), row("停損價", pl["stop"]), row(f"目標價({pl['rr']:.1f}R)", pl["target"]),
-            row("損益兩平(含成本)", pl["breakeven"]),
-            {"項目": "時間出場", "價格": pl["t_exit"], "距進場": "不論盈虧", "附近價位": ""}]
-    return pd.DataFrame(rows).set_index("項目")
+    rows_ = [row("進場價", e), row("停損價", pl["stop"]), row(f"目標價({pl['rr']:.1f}R)", pl["target"]),
+             row("損益兩平(含成本)", pl["breakeven"]),
+             {"項目": "時間出場", "價格": pl["t_exit"], "距進場": "不論盈虧", "附近價位": ""}]
+    return pd.DataFrame(rows_).set_index("項目")
 
 
-def candle_chart(sess: pd.DataFrame, plan: dict, title: str) -> go.Figure:
+def intraday_chart(sess: pd.DataFrame, plan: dict, title: str) -> go.Figure:
     red, green = "#e53935", "#2e7d32"            # 台股慣例:紅漲綠跌
     fig = go.Figure(go.Candlestick(
         x=sess.index, open=sess["Open"], high=sess["High"], low=sess["Low"], close=sess["Close"],
@@ -213,11 +273,10 @@ def candle_chart(sess: pd.DataFrame, plan: dict, title: str) -> go.Figure:
     def hline(y, text, color, dash="dash"):
         if y is not None and pd.notna(y):
             fig.add_hline(y=float(y), line_dash=dash, line_color=color, line_width=1,
-                          annotation_text=text, annotation_position="top left",
-                          annotation_font_size=10)
+                          annotation_text=text, annotation_position="top left", annotation_font_size=10)
 
     sim, lv = plan["sim"], plan["levels"]
-    if plan["mode"] == "pre":                      # 盤前:畫前一日的關鍵價位
+    if plan["mode"] == "pre":
         for name in ("R1", "P", "S1", "前日高", "前日低"):
             hline(lv.get(name), f"{name} {fp(lv.get(name))}", "#90a4ae", "dot")
     else:
@@ -236,279 +295,305 @@ def candle_chart(sess: pd.DataFrame, plan: dict, title: str) -> go.Figure:
     return fig
 
 
-def card(label: str, value: str, note: str, color: str):
-    st.markdown(
-        "<div style='padding:.55rem .8rem;border:1px solid rgba(128,128,128,.3);border-radius:.8rem;"
-        "margin-bottom:.5rem'>"
-        f"<div style='font-size:.8rem;opacity:.7'>{html.escape(label)}</div>"
-        f"<div style='font-size:1.5rem;font-weight:700;color:{color}'>{html.escape(value)}</div>"
-        f"<div style='font-size:.75rem;opacity:.7'>{html.escape(note)}</div></div>",
-        unsafe_allow_html=True)
-
-
-def tab_tactics():
-    t = tactics
-    if not t["ok"]:
-        st.warning(t["reason"])
-        return
-    st.markdown(f"**{t['header']}**")
-    st.markdown(t["hold_line"] + (f"(判斷依據:{t['state_reason']})" if t["state_reason"] else ""))
-    if t["last_time"] is not None:
-        st.caption(f"價格取自 {t['last_time']:%m/%d %H:%M} 的 5 分 K(Yahoo 可能有延遲,請以券商報價為準)。")
-
-    st.markdown("##### 攻防價位")
+def daily_chart(df_all: pd.DataFrame, z: dict) -> go.Figure:
     red, green = "#e53935", "#2e7d32"
-    a1, a2, d1, d2 = t["attack"][0], t["attack"][1], t["defense"][0], t["defense"][1]
+    d = df_all.tail(120)
+    fig = go.Figure(go.Candlestick(
+        x=d.index, open=d["Open"], high=d["High"], low=d["Low"], close=d["Close"],
+        increasing_line_color=red, increasing_fillcolor=red,
+        decreasing_line_color=green, decreasing_fillcolor=green, name="日K"))
+    for n, col in ((20, "#f9a825"), (60, "#5c6bc0")):
+        ma = df_all["Close"].rolling(n).mean().tail(120)
+        fig.add_trace(go.Scatter(x=ma.index, y=ma, mode="lines", name=f"{n}日線", line=dict(width=1.2, color=col)))
+    fig.add_hrect(y0=z["entry_lo"], y1=z["entry_hi"], fillcolor="rgba(46,125,50,0.20)", line_width=0,
+                  annotation_text=f"進場 {wl.zone_text(z['entry_lo'], z['entry_hi'])}", annotation_position="top left",
+                  annotation_font_size=10)
+    fig.add_hrect(y0=z["exit_lo"], y1=z["exit_hi"], fillcolor="rgba(229,57,53,0.20)", line_width=0,
+                  annotation_text=f"出場 {wl.zone_text(z['exit_lo'], z['exit_hi'])}", annotation_position="top left",
+                  annotation_font_size=10)
+    fig.add_hline(y=z["stop"], line_dash="dash", line_color="#757575", line_width=1,
+                  annotation_text=f"停損 {wl.fnum(z['stop'])}", annotation_position="bottom left", annotation_font_size=10)
+    fig.update_layout(height=400, margin=dict(l=8, r=8, t=24, b=8), xaxis_rangeslider_visible=False,
+                      legend=dict(orientation="h", y=1.08))
+    return fig
+
+
+def render_detail(R: dict):
+    symbol, name, code, z = R["symbol"], R["name"], R["code"], R["z"]
+    is_tw = sc.is_tw_symbol(symbol)
+    mk = sc.market_of(symbol)
+    df_all = c_daily(symbol, start)
+    hist, price, _prev, live = wl.split_live(df_all, symbol)
+    swing_cost = wl.swing_cost(symbol, fee_discount, (tax_override / 100) if tax_override > 0 else None)
+
+    st.subheader(f"{code} {name}".strip())
+    m1, m2, m3 = st.columns(3)
+    m1.metric("現價", wl.fnum(price), pc(R["chg"], True))
+    m2.metric("走勢", z["trend"])
+    m3.metric("日線資料到", str(df_all.index[-1].date()))
+    st.markdown(f"**{z['status']}**")
+
+    # ---- 區間 ----
     c1, c2 = st.columns(2)
     with c1:
-        card("第一攻擊", a1["text"], a1["why"], red)
+        card("進場區間(回檔承接)", wl.zone_text(z["entry_lo"], z["entry_hi"]),
+             z["entry_why"] + ("(估計)" if z["est_entry"] else ("" if z["entry_strong"] else "(支撐偏弱)")), "#137333")
     with c2:
-        card("第二攻擊", a2["text"], a2["why"], red)
+        card("出場區間(反彈獲利)", wl.zone_text(z["exit_lo"], z["exit_hi"]),
+             z["exit_why"] + ("(估計)" if z["est_exit"] else ""), "#9b1c1c")
     c3, c4 = st.columns(2)
     with c3:
-        card("第一防守", d1["text"], d1["why"], green)
+        card("停損", wl.fnum(z["stop"]), f"自進場區中點約 {z['risk_pct']:.1%}", "#666")
     with c4:
-        card("第二防守", d2["text"], d2["why"], green)
+        card("報酬風險比", f"{z['rr']:.1f}", f"目標約 {z['reward_pct']:+.1%}(未扣成本)", "#333")
+    if z["rr"] < 1.5:
+        st.warning("報酬風險比偏低(< 1.5):這個進場區到出場區的空間相對於停損不夠大。")
+    if z["trend"] == "空頭":
+        st.warning("目前是空頭走勢(收盤在 20 日線下、20 日線在 60 日線下)。回檔承接在空頭裡是逆勢,支撐容易被跌破,請特別留意停損。")
+    st.plotly_chart(daily_chart(df_all, z))
 
-    st.markdown("##### 情境操作參考")
-    rows = pd.DataFrame(t["rows"], columns=["走勢", "操作參考", "剩餘持股"]).set_index("走勢")
-    if t["lots"] == 0:
-        rows = rows.drop(columns=["剩餘持股"])
-    st.table(rows)
-
-    st.markdown("##### 葛蘭碧法則")
-    st.markdown("\n".join(f"- {b}" for b in t["bullets"]))
-    st.markdown(f"**{t['summary']}**")
-
-    vr = t["vol_ratio"]
-    if vr == vr:
-        st.caption(("盤中累計成交量" if t["live"] else "今日成交量") + f"約為前 5 日均量的 {vr:.0%}。"
-                   + (" " + t["big_note"] if t["big_note"] else ""))
-    if is_tw and inst is not None:
-        r = sc.institutional_recent(inst, 3)
-        if r is not None:
-            tot = r.sum()
-            st.caption(f"三大法人近 3 日合計(張):外資 {tot['foreign']:+,.0f}、投信 {tot['trust']:+,.0f}、"
-                       f"自營商 {tot['dealer']:+,.0f}(法人資料收盤後才公布)。")
-    st.caption("價位由均線、前高前低、長 K 棒與樞紐點等統計規則產生,『考慮減碼』是參考情境,不是買賣指令;"
-               "實際操作請依自己的資金與風險承受度判斷。")
-
-
-def tab_plan():
-    if plan is None:
-        st.warning("盤中進出場規則目前只支援台股與美股。這個市場請看其他分頁的日線統計。")
-        return
-    sim, cfg = plan["sim"], plan["cfg"]
-    mode_name = {"pre": "盤前(預估)", "live": "盤中", "closed": "收盤後"}[plan["mode"]]
-    (st.warning if plan["estimated"] else st.info)(f"**{mode_name}**:{plan['status']}")
-    if plan["last_bar_time"] is not None:
-        st.caption(f"最後一根 5 分 K:{plan['last_bar_time']:%m/%d %H:%M},價 {fp(plan['last_price'])}"
-                   "(Yahoo 台股資料可能有延遲,請以券商報價為準)")
-    elif intra.empty:
-        st.caption("目前抓不到 5 分 K(Yahoo 只提供近 60 天,雲端主機有時會被擋),價位改用日線估計。")
-
-    st.markdown(
-        f"**規則**:開盤後 {params.or_minutes} 分鐘形成區間 → {plan['t_start']}~{plan['t_cut']} 之間,"
-        f"價格突破區間高點就買進(跌破低點就放空)→ 碰到**停損價、目標價**或 **{plan['t_exit']}** 其中先到的就出場。")
-
-    if pd.notna(sim.get("or_high")):
-        a, b = st.columns(2)
-        a.metric("開盤區間低", fp(sim["or_low"]))
-        b.metric("開盤區間高", fp(sim["or_high"]))
-
-    if open_price:
-        gap = open_price / last - 1
-        tb = sc.gap_table(df)
-        lab = sc.classify_gap(gap)
-        r = tb.loc[lab]
-        st.markdown(f"**今日跳空 {pc(gap, True)}**(屬於『{lab}』):歷史上同類 {int(r['n'])} 天,"
-                    f"收盤高於開盤的比例 {pc(r['p_up'], digits=0)}。")
-
-    if plan["state"] in ("closed",) and sim.get("side"):
-        names = {"target": "達到目標", "stop": "停損", "time": "時間出場", "eod": "收盤出場"}
-        st.success(f"模擬結果:{'做多' if sim['side'] == 'long' else '放空'} "
-                   f"{sim['entry_time']:%H:%M} 以 {fp(sim['entry'])} 進場 → "
-                   f"{sim['exit_time']:%H:%M} 以 {fp(sim['exit'])} 出場({names.get(sim['exit_reason'], '')}),"
-                   f"扣成本後 {pc(sim['net'], True)}。")
-    elif plan["state"] == "open":
-        st.success(f"模擬持倉中:{'做多' if sim['side'] == 'long' else '放空'} 進場 {fp(sim['entry'])},"
-                   f"現價 {fp(sim['last'])},未實現(扣成本)約 {pc(sim['net'], True)}。")
-
-    for side in ("long", "short"):
-        pl = plan["plans"].get(side)
-        if not pl:
-            continue
-        st.markdown(f"##### {'📈' if side == 'long' else '📉'} {pl['label']}"
-                    f"{'(預估)' if plan['estimated'] else ''}")
-        st.table(plan_table(pl, plan["levels"]))
-        x, y, z = st.columns(3)
-        x.metric("每股風險", pc(pl["risk_pct"]))
-        y.metric("目標淨報酬", pc(pl["net_reward_pct"], True))
-        z.metric("報酬風險比", f"{pl['rr']:.2f}")
-
-    if plan["chart_session"] is not None:
-        d = plan["chart_date"]
-        title = f"{d} 5 分 K" + ("(前一交易日,盤前參考)" if plan["mode"] == "pre" else "")
-        st.plotly_chart(candle_chart(plan["chart_session"], plan, title))
-
-    st.markdown("##### 這套規則最近的歷史表現(扣成本)")
-    if intra.empty:
-        st.caption("沒有 5 分 K 資料,無法回測。")
+    # ---- 歷史驗證 ----
+    st.markdown("##### 這套區間在這檔股票的歷史表現")
+    tr, sm = c_backtest(symbol, str(hist.index[-1].date()), swing_cost, int(horizon), hist)
+    st.caption(f"規則:每 5 天用當時的資料算一次區間;之後 {sm['horizon']} 個交易日內,價格碰到進場區間上緣才算成交,"
+               f"先碰到出場區間下緣算『達標』、先碰到停損算『停損』(同一天都碰到算停損),期限到就用收盤價出場;"
+               f"已扣來回成本約 {swing_cost:.2%}。")
+    if sm["n"] == 0:
+        st.info("歷史資料不足,無法驗證。")
     else:
-        trades, sm = sc.backtest_orb(intra, cfg, params, mk, cost_rt)
-        if sm["trades"] == 0:
+        a, b, c, d = st.columns(4)
+        a.metric("樣本", f"{sm['n']} 次")
+        b.metric("成交率", pc(sm["fill_rate"], digits=0), f"{sm['n_fill']} 筆")
+        c.metric("成交後勝率", pc(sm["win"], digits=0))
+        d.metric("平均每筆", pc(sm["avg_net"], True))
+        if sm["n_fill"]:
+            st.caption(f"成交後:達標 {pc(sm['target'], digits=0)}、停損 {pc(sm['stop'], digits=0)}、期限到出場 {pc(sm['time'], digits=0)};"
+                       f"平均持有 {sm['avg_days']:.1f} 天。對照:同期間任意一天買進、持有 {sm['horizon']} 天的平均報酬 {pc(sm['base_avg'], True)}。")
+        if sm["n_fill"] < 15:
+            st.warning(f"成交次數只有 {sm['n_fill']} 筆,統計參考性很低。")
+        elif sm["avg_net"] <= 0:
+            st.warning("歷史上這檔股票用這套區間,扣成本後平均沒有賺。請把價位當成參考,不要當成必勝訊號。")
+        elif sm["avg_net"] <= sm["base_avg"]:
+            st.info("歷史上這套區間的平均報酬沒有比『任意一天買進持有』更好,區間的價值主要在於幫你控制停損。")
+        st.caption("樣本之間有重疊(每 5 天算一次、各看 20 天),且只有約兩年的資料,結果只能當參考;過去的表現不代表未來。")
+
+    # ---- 其他分頁 ----
+    intra = c_intraday(symbol)
+    idx_move = c_index(symbol)
+    cost_day, cost_note = None, ""
+
+    st.divider()
+    st.markdown("##### 持股與當沖(進階)")
+    d1, d2 = st.columns(2)
+    lots = d1.number_input("持有張數(0=未持有)", min_value=0, max_value=1000, value=1, step=1)
+    cost_in = d2.number_input("成本價(0=不填)", min_value=0.0, value=0.0, step=0.1, format="%.2f")
+    with st.expander("當沖設定"):
+        e1, e2 = st.columns(2)
+        open_in = e1.number_input("今日開盤價(已開盤才填,0=未開盤)", min_value=0.0, value=0.0, step=0.1, format="%.2f")
+        day_tax = e2.number_input("當沖證交稅率 %(現股 0.15)", min_value=0.0, max_value=1.0, value=0.15, step=0.01, format="%.2f")
+        allow_short = e1.checkbox("包含放空(先賣後買)", value=True)
+        or_minutes = e2.select_slider("開盤區間(分鐘)", options=[5, 10, 15, 30], value=15)
+        r_mult = e1.select_slider("目標報酬風險比(R)", options=[1.0, 1.5, 2.0, 3.0], value=1.5)
+        exit_before = e2.select_slider("強制出場:收盤前幾分鐘", options=[30, 20, 15, 10], value=15)
+        st.caption("放空需確認該股票可『資券當沖』或有券源;ETF 的證交稅率與個股不同,請自行調整。")
+    cost_day, cost_note = sc.roundtrip_cost(is_tw, fee_discount, day_tax / 100)
+    params = sc.OrbParams(or_minutes=int(or_minutes), r_multiple=float(r_mult), exit_before_close=int(exit_before),
+                          entry_cutoff_before_close=max(60, int(exit_before)), allow_short=bool(allow_short))
+    open_price = float(open_in) if open_in and open_in > 0 else None
+    plan = sc.build_plan(symbol, hist, intra, params, cost_day, open_price)
+    tactics = sc.build_tactics(symbol, name or code, hist, intra, int(lots),
+                               float(cost_in) if cost_in and cost_in > 0 else None, index_move=idx_move)
+    last = float(hist["Close"].iloc[-1])
+
+    def tab_tactics():
+        t = tactics
+        if not t["ok"]:
+            st.warning(t["reason"])
+            return
+        st.markdown(f"**{t['header']}**")
+        st.markdown(t["hold_line"] + (f"(判斷依據:{t['state_reason']})" if t["state_reason"] else ""))
+        if t["last_time"] is not None:
+            st.caption(f"價格取自 {t['last_time']:%m/%d %H:%M} 的 5 分 K(Yahoo 可能有延遲,請以券商報價為準)。")
+        st.markdown("##### 攻防價位")
+        red, green = "#e53935", "#2e7d32"
+        a1, a2, d1_, d2_ = t["attack"][0], t["attack"][1], t["defense"][0], t["defense"][1]
+        k1, k2 = st.columns(2)
+        with k1:
+            card("第一攻擊", a1["text"], a1["why"], red)
+        with k2:
+            card("第二攻擊", a2["text"], a2["why"], red)
+        k3, k4 = st.columns(2)
+        with k3:
+            card("第一防守", d1_["text"], d1_["why"], green)
+        with k4:
+            card("第二防守", d2_["text"], d2_["why"], green)
+        st.markdown("##### 情境操作參考")
+        rows_ = pd.DataFrame(t["rows"], columns=["走勢", "操作參考", "剩餘持股"]).set_index("走勢")
+        if t["lots"] == 0:
+            rows_ = rows_.drop(columns=["剩餘持股"])
+        st.table(rows_)
+        st.markdown("##### 葛蘭碧法則")
+        st.markdown("\n".join(f"- {b}" for b in t["bullets"]))
+        st.markdown(f"**{t['summary']}**")
+        vr = t["vol_ratio"]
+        if vr == vr:
+            st.caption(("盤中累計成交量" if t["live"] else "今日成交量") + f"約為前 5 日均量的 {vr:.0%}。"
+                       + (" " + t["big_note"] if t["big_note"] else ""))
+        st.caption("價位由均線、前高前低、長 K 棒與樞紐點等統計規則產生,『考慮減碼』是參考情境,不是買賣指令;"
+                   "實際操作請依自己的資金與風險承受度判斷。")
+
+    def tab_plan():
+        if plan is None:
+            st.warning("當沖進出場規則目前只支援台股與美股。")
+            return
+        sim, cfg = plan["sim"], plan["cfg"]
+        mode_name = {"pre": "盤前(預估)", "live": "盤中", "closed": "收盤後"}[plan["mode"]]
+        (st.warning if plan["estimated"] else st.info)(f"**{mode_name}**:{plan['status']}")
+        if plan["last_bar_time"] is not None:
+            st.caption(f"最後一根 5 分 K:{plan['last_bar_time']:%m/%d %H:%M},價 {fp(plan['last_price'])}"
+                       "(Yahoo 台股資料可能有延遲,請以券商報價為準)")
+        elif intra.empty:
+            st.caption("目前抓不到 5 分 K(Yahoo 只提供近 60 天,雲端主機有時會被擋),價位改用日線估計。")
+        st.markdown(
+            f"**規則**:開盤後 {params.or_minutes} 分鐘形成區間 → {plan['t_start']}~{plan['t_cut']} 之間,"
+            f"價格突破區間高點就買進(跌破低點就放空)→ 碰到**停損價、目標價**或 **{plan['t_exit']}** 其中先到的就出場。")
+        if pd.notna(sim.get("or_high")):
+            a, b = st.columns(2)
+            a.metric("開盤區間低", fp(sim["or_low"]))
+            b.metric("開盤區間高", fp(sim["or_high"]))
+        if open_price:
+            gap = open_price / last - 1
+            r_ = sc.gap_table(hist).loc[sc.classify_gap(gap)]
+            st.markdown(f"**今日跳空 {pc(gap, True)}**(屬於『{sc.classify_gap(gap)}』):歷史上同類 {int(r_['n'])} 天,"
+                        f"收盤高於開盤的比例 {pc(r_['p_up'], digits=0)}。")
+        if plan["state"] == "closed" and sim.get("side"):
+            names = {"target": "達到目標", "stop": "停損", "time": "時間出場", "eod": "收盤出場"}
+            st.success(f"模擬結果:{'做多' if sim['side'] == 'long' else '放空'} "
+                       f"{sim['entry_time']:%H:%M} 以 {fp(sim['entry'])} 進場 → "
+                       f"{sim['exit_time']:%H:%M} 以 {fp(sim['exit'])} 出場({names.get(sim['exit_reason'], '')}),"
+                       f"扣成本後 {pc(sim['net'], True)}。")
+        elif plan["state"] == "open":
+            st.success(f"模擬持倉中:{'做多' if sim['side'] == 'long' else '放空'} 進場 {fp(sim['entry'])},"
+                       f"現價 {fp(sim['last'])},未實現(扣成本)約 {pc(sim['net'], True)}。")
+        for side in ("long", "short"):
+            pl = plan["plans"].get(side)
+            if not pl:
+                continue
+            st.markdown(f"##### {'📈' if side == 'long' else '📉'} {pl['label']}{'(預估)' if plan['estimated'] else ''}")
+            st.table(plan_table(pl, plan["levels"]))
+            x, y, z_ = st.columns(3)
+            x.metric("每股風險", pc(pl["risk_pct"]))
+            y.metric("目標淨報酬", pc(pl["net_reward_pct"], True))
+            z_.metric("報酬風險比", f"{pl['rr']:.2f}")
+        if plan["chart_session"] is not None:
+            title = f"{plan['chart_date']} 5 分 K" + ("(前一交易日,盤前參考)" if plan["mode"] == "pre" else "")
+            st.plotly_chart(intraday_chart(plan["chart_session"], plan, title))
+        st.markdown("##### 這套當沖規則最近的歷史表現(扣成本)")
+        if intra.empty:
+            st.caption("沒有 5 分 K 資料,無法回測。")
+            return
+        trades, sm_ = sc.backtest_orb(intra, cfg, params, mk, cost_day)
+        if sm_["trades"] == 0:
             st.caption("近期沒有觸發任何交易,無法回測。")
-        else:
-            a, b, c = st.columns(3)
-            a.metric("交易 / 天數", f"{sm['trades']} / {sm['days']}")
-            b.metric("勝率", pc(sm["win"], digits=0))
-            c.metric("平均每筆", pc(sm["avg_net"], True))
-            st.caption(f"目標 {sm['target_n']} 次、停損 {sm['stop_n']} 次、時間出場 {sm['time_n']} 次;"
-                       f"各筆相加 {pc(sm['total_net'], True)}。樣本只有約 {sm['days']} 個交易日,參考性有限。")
-            if sm["avg_net"] <= 0:
-                st.warning("近期這套規則扣成本後平均沒有賺。價位只當參考,不要當成必勝訊號。")
-            sw = sc.sweep_exit_time(intra, cfg, params, mk, cost_rt)
-            sw_t = pd.DataFrame({"強制出場": sw["exit_time"], "交易數": sw["trades"],
-                                 "勝率": sw["win"].map(lambda v: pc(v, digits=0)),
-                                 "平均每筆": sw["avg_net"].map(lambda v: pc(v, True))}).set_index("強制出場")
-            st.markdown("**不同出場時間的歷史表現**(回答『幾點出場比較好』)")
-            st.table(sw_t)
-            with st.expander("逐日明細"):
-                c = trades[trades["state"] == "closed"]
-                names = {"target": "目標", "stop": "停損", "time": "時間", "eod": "收盤"}
-                det = pd.DataFrame({
-                    "日期": c["date"].astype(str), "方向": c["side"].map({"long": "多", "short": "空"}),
-                    "進": c["entry"].map(fp), "出": c["exit"].map(fp),
-                    "原因": c["exit_reason"].map(names), "淨損益": c["net"].map(lambda v: pc(v, True))})
-                st.table(det.set_index("日期"))
-
-
-def tab_levels():
-    levels, (H, L, C) = sc.pivot_levels(df)
-    st.markdown("##### 前日關鍵價位")
-    names = {"R2": "壓力2 R2", "R1": "壓力1 R1", "P": "樞紐 P", "S1": "支撐1 S1", "S2": "支撐2 S2"}
-    t = pd.DataFrame([{"層級": names[k], "價位": fp(v), "相對前收": pc(v / C - 1, True)}
-                      for k, v in levels.items()]).set_index("層級")
-    st.table(t)
-    st.caption(f"前日 高 {fp(H)}|低 {fp(L)}|收 {fp(C)}")
-
-    lim = sc.price_limits(C, mk)
-    if lim:
+            return
         a, b, c = st.columns(3)
-        a.metric("跌停價", fp(lim[0]))
-        b.metric("漲停價", fp(lim[1]))
-        c.metric("升降單位", f"{mk.tick(C):g}")
+        a.metric("交易 / 天數", f"{sm_['trades']} / {sm_['days']}")
+        b.metric("勝率", pc(sm_["win"], digits=0))
+        c.metric("平均每筆", pc(sm_["avg_net"], True))
+        st.caption(f"目標 {sm_['target_n']} 次、停損 {sm_['stop_n']} 次、時間出場 {sm_['time_n']} 次;"
+                   f"各筆相加 {pc(sm_['total_net'], True)}。樣本只有約 {sm_['days']} 個交易日,參考性有限。")
+        if sm_["avg_net"] <= 0:
+            st.warning("近期這套規則扣成本後平均沒有賺。價位只當參考,不要當成必勝訊號。")
+        sw = sc.sweep_exit_time(intra, cfg, params, mk, cost_day)
+        sw_t = pd.DataFrame({"強制出場": sw["exit_time"], "交易數": sw["trades"],
+                             "勝率": sw["win"].map(lambda v: pc(v, digits=0)),
+                             "平均每筆": sw["avg_net"].map(lambda v: pc(v, True))}).set_index("強制出場")
+        st.markdown("**不同出場時間的歷史表現**(回答『幾點出場比較好』)")
+        st.table(sw_t)
 
-    rs = sc.range_stats(df)
-    st.markdown("##### 波動範圍")
-    a, b = st.columns(2)
-    a.metric("ATR(14)", f"{fp(rs['atr'])}({pc(rs['atr_pct'])})")
-    b.metric("日內振幅中位數", pc(rs["range_med"]))
-    st.caption(f"近 {rs['n']} 日 開盤後最高點漲幅:中位數 {pc(rs['up_med'])},75 百分位 {pc(rs['up_q75'])};"
-               f"開盤後最低點跌幅:中位數 {pc(rs['dn_med'])},75 百分位 {pc(rs['dn_q75'])}。")
-
-    st.markdown("##### 流動性")
-    if is_tw:
-        lots = rs["vol20"] / 1000
-        st.write(f"近 20 日平均成交量 **{lots:,.0f} 張**,平均成交值約 **{rs['value20'] / 1e8:,.1f} 億元**。")
-        if lots < 1000:
-            st.warning("成交量偏低:當沖容易滑價,也有較高的『來不及回補』風險。")
-    else:
-        st.write(f"近 20 日平均成交量 **{rs['vol20']:,.0f} 股**。")
-
-    st.markdown("##### 成本門檻")
-    cs = sc.cost_stats(df, cost_rt)
-    st.write(f"來回成本約 **{pc(cost_rt, digits=3)}**({cost_note})。"
-             "價格至少要朝你有利的方向走超過這個幅度才會賺錢;未計入券商最低手續費(通常每筆 20 元)與滑價。")
-    st.caption(f"近 {cs['n']} 日:每天開盤買、收盤賣,平均每筆 {pc(cs['long_avg'], True, 3)},賺錢天數 {pc(cs['long_win'], digits=0)};"
-               f"開盤放空、收盤回補,平均 {pc(cs['short_avg'], True, 3)},賺錢天數 {pc(cs['short_win'], digits=0)}。")
-
-
-def tab_time():
-    st.markdown("##### 開盤跳空統計")
-    tb = sc.gap_table(df)
-    show = pd.DataFrame({"天數": tb["n"].astype(int), "收>開": tb["p_up"].map(lambda v: pc(v, digits=0)),
-                         "平均開→收": tb["mean_oc"].map(lambda v: pc(v, True)),
-                         "平均最高": tb["mean_up"].map(pc), "平均最大跌": tb["mean_dn"].map(pc)})
-    show.index = [f"{i} *" if (open_price and str(i) == sc.classify_gap(open_price / last - 1)) else str(i)
-                  for i in show.index]
-    st.table(show)
-    st.caption("近 750 個交易日。『收>開』= 收盤高於開盤的天數比例;* = 今日所屬類型。")
-
-    st.markdown("##### 一天中的時間分布(近 60 天 5 分 K)")
-    cfg = sc.session_cfg(symbol)
-    ts = sc.time_stats(intra, cfg) if (cfg is not None and not intra.empty) else None
-    if ts is None:
-        st.caption("沒有足夠的 5 分 K 資料。")
-        return
-    d = pd.DataFrame({"日高出現機率": ts["high"], "日低出現機率": ts["low"]})
-    st.bar_chart(d)
-    st.caption(f"{ts['n_days']} 個交易日:一天的最高點與最低點,最常出現在哪個時段。")
-    st.bar_chart(ts["volume"].rename("成交量占比"))
-    st.caption("成交量在一天中的分布(每 30 分鐘)。量集中的時段,價位較容易成交、也較容易大幅波動。")
-
-
-def tab_market():
-    if is_tw:
-        st.markdown("##### 三大法人近 5 日買賣超(張)")
-        t = sc.institutional_recent(inst)
-        if t is None:
-            st.caption("目前抓不到三大法人資料(FinMind 可能暫時無法連線或超過額度)。")
+    def tab_levels():
+        levels, (H, L, C) = sc.pivot_levels(hist)
+        st.markdown("##### 前日關鍵價位")
+        names = {"R2": "壓力2 R2", "R1": "壓力1 R1", "P": "樞紐 P", "S1": "支撐1 S1", "S2": "支撐2 S2"}
+        t_ = pd.DataFrame([{"層級": names[k], "價位": fp(v), "相對前收": pc(v / C - 1, True)}
+                           for k, v in levels.items()]).set_index("層級")
+        st.table(t_)
+        st.caption(f"前日 高 {fp(H)}|低 {fp(L)}|收 {fp(C)}")
+        lim = sc.price_limits(C, mk)
+        if lim:
+            a, b, c = st.columns(3)
+            a.metric("跌停價", fp(lim[0]))
+            b.metric("漲停價", fp(lim[1]))
+            c.metric("升降單位", f"{mk.tick(C):g}")
+        rs = sc.range_stats(hist)
+        st.markdown("##### 波動範圍")
+        a, b = st.columns(2)
+        a.metric("ATR(14)", f"{fp(rs['atr'])}({pc(rs['atr_pct'])})")
+        b.metric("日內振幅中位數", pc(rs["range_med"]))
+        st.caption(f"近 {rs['n']} 日 開盤後最高點漲幅:中位數 {pc(rs['up_med'])},75 百分位 {pc(rs['up_q75'])};"
+                   f"開盤後最低點跌幅:中位數 {pc(rs['dn_med'])},75 百分位 {pc(rs['dn_q75'])}。")
+        st.markdown("##### 流動性")
+        if is_tw:
+            lots_ = rs["vol20"] / 1000
+            st.write(f"近 20 日平均成交量 **{lots_:,.0f} 張**,平均成交值約 **{rs['value20'] / 1e8:,.1f} 億元**。")
+            if lots_ < 1000:
+                st.warning("成交量偏低:容易滑價,出場時也可能掛不到想要的價格。")
         else:
-            show = pd.DataFrame({"外資": t["foreign"], "投信": t["trust"], "自營商": t["dealer"], "合計": t["total"]})
-            show = show.map(lambda v: f"{v:+,.0f}")
-            show.index = [i.strftime("%m/%d") for i in show.index]
-            st.table(show)
-            st.caption("法人資料收盤後才公布,所以最新一列是前一個交易日。")
-    st.markdown("##### 國際市場與總經(前一晚)")
-    mo = sc.macro_overnight(macro)
-    if mo is None or mo.empty:
-        st.caption("目前抓不到國際市場資料。")
-    else:
-        show = pd.DataFrame({"指標": mo["name"], "最新": mo["last"].map(lambda v: f"{v:,.2f}"),
-                             "單日變化": [pc(c, True) if ip else f"{c:+.3f}" for c, ip in zip(mo["chg"], mo["is_pct"])],
-                             "日期": mo["date"].astype(str)}).set_index("指標")
+            st.write(f"近 20 日平均成交量 **{rs['vol20']:,.0f} 股**。")
+        st.markdown("##### 當沖成本門檻")
+        cs = sc.cost_stats(hist, cost_day)
+        st.write(f"當沖來回成本約 **{pc(cost_day, digits=3)}**({cost_note})。價格至少要朝你有利的方向走超過這個幅度才會賺錢。")
+        st.caption(f"近 {cs['n']} 日:每天開盤買、收盤賣,平均每筆 {pc(cs['long_avg'], True, 3)},賺錢天數 {pc(cs['long_win'], digits=0)};"
+                   f"開盤放空、收盤回補,平均 {pc(cs['short_avg'], True, 3)},賺錢天數 {pc(cs['short_win'], digits=0)}。")
+
+    def tab_time():
+        st.markdown("##### 開盤跳空統計")
+        tb = sc.gap_table(hist)
+        show = pd.DataFrame({"天數": tb["n"].astype(int), "收>開": tb["p_up"].map(lambda v: pc(v, digits=0)),
+                             "平均開→收": tb["mean_oc"].map(lambda v: pc(v, True)),
+                             "平均最高": tb["mean_up"].map(pc), "平均最大跌": tb["mean_dn"].map(pc)})
+        show.index = [f"{i} *" if (open_price and str(i) == sc.classify_gap(open_price / last - 1)) else str(i)
+                      for i in show.index]
         st.table(show)
-        st.caption("美債殖利率的變化是點數差,其餘是漲跌幅。美股收盤在台灣時間凌晨,對隔天台股開盤有參考價值。")
+        st.caption("近 750 個交易日。『收>開』= 收盤高於開盤的天數比例;* = 今日所屬類型。")
+        st.markdown("##### 一天中的時間分布(近 60 天 5 分 K)")
+        cfg = sc.session_cfg(symbol)
+        ts = sc.time_stats(intra, cfg) if (cfg is not None and not intra.empty) else None
+        if ts is None:
+            st.caption("沒有足夠的 5 分 K 資料。")
+            return
+        st.bar_chart(pd.DataFrame({"日高出現機率": ts["high"], "日低出現機率": ts["low"]}))
+        st.caption(f"{ts['n_days']} 個交易日:一天的最高點與最低點,最常出現在哪個時段。")
+        st.bar_chart(ts["volume"].rename("成交量占比"))
+        st.caption("成交量在一天中的分布(每 30 分鐘)。量集中的時段,價位較容易成交、也較容易大幅波動。")
+
+    t0, t1, t2, t3 = st.tabs(["🛡 持股攻防", "📍 當沖進出場", "📊 價位", "⏱ 時間"])
+    with t0:
+        tab_tactics()
+    with t1:
+        tab_plan()
+    with t2:
+        tab_levels()
+    with t3:
+        tab_time()
 
 
-def tab_model():
-    st.caption("預測今天『收盤 > 開盤』的機率,只用前一個交易日為止的資料(價量、法人、前一晚國際盤),"
-               "並用 walk-forward 驗證:每次只用過去資料訓練、預測未來。")
-    if not run_model:
-        st.info("到上方『⚙️ 設定』勾選『執行 AI 方向模型』才會計算,約 1~3 分鐘。")
-        return
-    with st.spinner("訓練與驗證中,請稍候…"):
-        m = c_model(symbol, str(df.index[-1].date()), cost_rt, df, inst, macro)
-    if m is None:
-        st.warning("資料不足 300 天,無法驗證模型。")
-        return
-    a, b, c = st.columns(3)
-    a.metric("AUC", f"{m['auc']:.3f}")
-    b.metric("準確率", pc(m["acc"]), f"基準線 {pc(m['base'])}", delta_color="off")
-    c.metric("今日 收>開 機率", pc(m["p_today"], digits=1) if m["p_today"] is not None else "-")
-    st.write(f"驗證 {m['days']} 天。模型說會漲才進場:{m['n_trades']} 筆,勝率 {pc(m['win'], digits=1)},"
-             f"平均每筆(扣成本){pc(m['avg_trade'], True, 3)};對照『每天都做多』{pc(m['always_long'], True, 3)}。")
-    if m["edge"]:
-        st.success("驗證期出現一些優勢,但不保證延續,務必設停損。")
-    else:
-        st.warning("驗證期沒有顯示可靠優勢(AUC 接近 0.5,或扣成本後不賺)。機率只當參考,別當進場依據。")
+try:
+    render_detail(R)
+except Exception as e:  # noqa: BLE001  單檔詳細失敗時,上面的觀察清單仍可使用
+    st.error(f"載入 {R['code']} 的詳細分析時出錯:{type(e).__name__}: {e}")
 
-
-t0, t1, t2, t3, t4, t5 = st.tabs(["🛡 攻防", "📍 進出場", "📊 價位", "⏱ 時間", "🌏 盤勢", "🤖 模型"])
-with t0:
-    tab_tactics()
-with t1:
-    tab_plan()
-with t2:
-    tab_levels()
-with t3:
-    tab_time()
-with t4:
-    tab_market()
-with t5:
-    tab_model()
+with st.expander("區間是怎麼算出來的?"):
+    st.markdown(
+        "- **候選價位**:5/10/20/60 日線、前日高低收、近 5/20/60 日高低、樞紐點(R1、R2、S1、S2)、"
+        "近 5 日內漲跌幅 ≥5% 的長 K 棒(1/2、3/4、起漲點)。\n"
+        "- **進場區間**:現價下方『最有力的支撐區』——相近的價位合併成一區,不同種類的來源重疊越多越有力"
+        "(例如『起漲點 + 近期低點』比『三條均線』更有力)。\n"
+        "- **出場區間**:進場區間上方、至少有 3% 或 1.2 倍 ATR 報酬空間之後的第一個壓力區。\n"
+        "- **停損**:進場區間下緣再往下約 1% 或 0.4 倍 ATR。價位會對齊台股升降單位。\n"
+        "- **歷史驗證**:用同一套規則回測這檔股票自己的歷史,看成交率、達標率與扣成本後的平均報酬。\n"
+        "- 這是『回檔承接、反彈出場』的波段觀察(持有幾天到幾週),**不是當沖**;當沖請看詳細分析裡的『當沖進出場』。")
 
 st.divider()
-st.caption("資料來源:Yahoo Finance(行情)、FinMind(三大法人、台股清單)。價位由歷史統計與固定規則產生,"
-           "不是買賣建議;當沖風險高,請自行評估並控管部位。")
+st.caption("資料來源:Yahoo Finance(行情);FinMind 只用於把代號轉成中文名稱,連不上時名稱會留空,不影響價位。"
+           "區間由歷史價格的統計規則產生,不是預測,也不是買賣建議;請自行評估並控管風險。")
