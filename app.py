@@ -950,7 +950,7 @@ def render_watch_page():
                 seen.add(r["code"])
                 ok_rows.append(r)
         bad_rows = [r for r in rows if not r.get("ok")]
-        if any("dt" not in r or "t_status" not in r["z"] for r in ok_rows):
+        if not hasattr(wl, "long_view") or any("dt" not in r or "tail" not in r or "t_status" not in r["z"] for r in ok_rows):
             st.error("程式檔版本不一致:`watchlist.py` 還是舊版。請把最新的程式檔都上傳到 GitHub(同名覆蓋),"
                      "然後在 Streamlit 右下角『管理應用』→ Reboot app。")
             return
@@ -960,7 +960,13 @@ def render_watch_page():
         st.warning(f"**{r['token']}**:{r['error']}(可以在上面的清單把它移除)")
     if not ok_rows:
         return
-    st.markdown(watch_cards_html(ok_rows, cb), unsafe_allow_html=True)
+    try:
+        st.markdown(watch_cards_html(ok_rows, cb), unsafe_allow_html=True)
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        st.error(f"清單卡片產生失敗:{type(e).__name__}: {e}")
+        st.code(traceback.format_exc()[-1500:])
+        return
     st.caption("進場區間 = 回檔時多個支撐重疊的位置;出場區間 = 反彈時壓力重疊的位置;停損 = 跌破代表這組支撐失效。"
                "* = 附近沒有明顯價位,由波動度估計。籌碼偏多/偏空只是依法人買賣超的規則判斷,不是預測。"
                "當沖與做多做空建議請到『⚡ 當沖分析』。")
