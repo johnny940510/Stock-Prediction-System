@@ -446,7 +446,8 @@ def analyze_symbol(token: str, finmind_token: str = "", start=None, now=None) ->
         code = symbol.split(".")[0] if sc.is_tw_symbol(symbol) else symbol
         return {"ok": True, "token": token, "symbol": symbol, "code": code, "name": name, "price": price,
                 "chg": price / prev - 1 if prev else float("nan"), "live": live,
-                "last_date": df.index[-1].date(), "z": z, "dt": daytrade.assess(hist, symbol)}
+                "last_date": df.index[-1].date(), "z": z, "dt": daytrade.assess(hist, symbol),
+            "tail": hist[["Open", "High", "Low", "Close", "Volume"]].tail(30)}
     except LookupError as e:
         return {"ok": False, "token": token, "error": str(e)}
     except Exception as e:                           # noqa: BLE001  網路或資料問題:不要讓整張表壞掉
@@ -472,3 +473,12 @@ def watch_text(rows: list) -> str:
         lines.append(f"{r['code']} {r['name'] or ''} 現價 {fnum(r['price'])}｜{z['bias']}｜進場 {zone_text(z['t_entry_lo'], z['t_entry_hi'])}"
                      f"｜出場 {tz(z['t_exit_lo'], z['t_exit_hi'])}｜停損 {fnum(z['t_stop'])}｜{z['t_status']}｜當沖:{r['dt']['verdict']}")
     return "\n".join(lines)
+
+
+def long_view(z: dict) -> dict:
+    """『預測系統』頁用:不分多空,一律用回檔承接/反彈出場(做多側)的進場區、出場區、停損。回傳複本。"""
+    z = dict(z)
+    z.update(bias="中立", t_side="中立", t_entry_lo=z["entry_lo"], t_entry_hi=z["entry_hi"], t_exit_lo=z["exit_lo"],
+             t_exit_hi=z["exit_hi"], t_stop=z["stop"], t_status=z["status"], t_kind=z["status_kind"], t_rr=z["rr"],
+             t_risk=z["risk_pct"], t_reward=z["reward_pct"])
+    return z
