@@ -309,6 +309,10 @@ start = (date.today() - timedelta(days=int(365 * 4.2))).isoformat()
 with st.spinner(f"抓取 {len(tokens)} 檔行情中…"):
     rows = c_watch(tuple(tokens), FINMIND_TOKEN, start)
 ok_rows = [r for r in rows if r.get("ok")]
+if any("dt" not in r or "t_status" not in r["z"] for r in rows if r.get("ok")):
+    st.error("程式檔版本不一致:`watchlist.py` 還是舊版。請把最新的 `watchlist.py`、`daytrade.py`、`stock_core.py`、`intraday.py` "
+             "都上傳到 GitHub(同名覆蓋),然後在 Streamlit 右下角『管理應用』→ Reboot app。")
+    st.stop()
 bad_rows = [r for r in rows if not r.get("ok")]
 
 
