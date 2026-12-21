@@ -56,6 +56,8 @@ import pandas as pd  # noqa: E402
 import plotly.graph_objects as go  # noqa: E402
 import streamlit as st  # noqa: E402
 
+import daytrade as dtm  # noqa: E402
+import intraday as itd  # noqa: E402
 import stock_core as sc  # noqa: E402
 import watchlist as wl  # noqa: E402
 
@@ -103,6 +105,16 @@ st.markdown(
     table.wl td.stat {white-space: normal; min-width: 96px; font-size: .88rem;}
     table.wl span.sub {font-size: .78rem; color: #666 !important;}
     .wl-foot {color: #666 !important; font-size: .78rem; margin: 8px 4px 0 4px;}
+    .dt {display: inline-block; margin-top: 8px; padding: 2px 10px; border-radius: 8px; font-size: .78rem; font-weight: 600;}
+    .dt-適合 {background: #e8f1fb !important; color: #1f5fa8 !important;}
+    .dt-普通 {background: #fff3dc !important; color: #98640a !important;}
+    .dt-不適合 {background: #fde8e8 !important; color: #b3261e !important;}
+    .dt-無法評估 {background: #eee !important; color: #666 !important;}
+    .rk {display: flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; border-radius: 50%;
+         background: #c2554f !important; color: #fff !important; font-weight: 700; font-size: .85rem; margin-right: 8px;}
+    .sc-plan {margin-top: 10px; background: #faf7f3 !important; border-radius: 12px; padding: 8px 12px; font-size: .84rem; line-height: 1.7; color: #2b2b2b !important;}
+    .sc-plan b {color: #2b2b2b !important;}
+    .sc-met {margin-top: 8px; font-size: .78rem; color: #7a7068 !important;}
     .hero {background: linear-gradient(135deg, #fff, #f7f1ea) !important; border: 1px solid #ece6df; border-radius: 20px;
            padding: 16px 18px; margin: .4rem 0 1rem; box-shadow: 0 2px 10px rgba(70,50,30,.06); color: #2b2b2b !important;}
     .hero .h1 {font-size: 1.4rem; font-weight: 800;} .hero .h1 span {color: #7a7068 !important; font-weight: 500; font-size: 1.05rem; margin-left: 6px;}
@@ -174,13 +186,99 @@ def c_backtest(symbol: str, last_date: str, cost_rt: float, horizon: int, _hist)
     return wl.backtest_zones(_hist, sc.market_of(symbol), cost_rt, horizon=horizon)
 
 
+@st.cache_data(ttl=900, show_spinner=False)
+def c_rank(day: str):
+    return dtm.rank_pool()
+
+
+def dt_pill(dt: dict) -> str:
+    return f"<span class='dt dt-{dt['verdict']}'>當沖:{html.escape(dt['verdict'])}・{html.escape(dt['short'])}</span>"
+
+
 # ---------------------------------------------------------------- 頁首與輸入
 st.title("📈 觀察清單")
 st.markdown("<div class='sub-cap'>輸入任何股票,算出進場、出場與停損價位,並建議做多或做空。資料來自 Yahoo Finance;僅供學習研究,不構成投資建議。</div>",
             unsafe_allow_html=True)
 
+def chg_html(c) -> str:
+    if c is None or pd.isna(c):
+        return ""
+    cls = "up" if c > 0 else ("dn" if c < 0 else "flat")
+    return f"<span class='sc-chg {cls}'>{c:+.2%}</span>"
+
+
+page = st.radio("頁面", ["📋 自選觀察清單", "🔥 今日當沖推薦"], horizontal=True, label_visibility="collapsed")
+
+
+def render_recommend():
+    st.markdown("#### 🔥 今日當沖推薦")
+    st.caption("從內建約 100 檔熱門流動性股票挑出『有當沖條件』的個股(量夠大、振幅夠大、不會鎖死漲跌停),"
+               "依評分排序。這是盤前參考,依最近一個完整交易日收盤與近 20 日統計,**不是預測今天會漲或會跌**。")
+    c1, c2 = st.columns([2, 1])
+    topn = c1.slider("顯示前幾檔", 3, 15, 8)
+    if c2.button("🔄 重新掃描", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
+    with st.spinner("掃描股票池中(約需 20~60 秒)…"):
+        res = c_rank(str(now_tw().date()))
+    if res["n_loaded"] == 0:
+        st.error("抓不到行情(Yahoo 可能暫時擋住雲端主機)。請稍後按『重新掃描』;若一直失敗,改用『自選觀察清單』輸入股號。")
+        return
+    rows = res["rows"][:topn]
+    st.caption(f"掃描 {res['n_loaded']}/{res['n_pool']} 檔,{res['n_excluded']} 檔不適合當沖;資料到 {res['as_of']}。"
+               f"更新 {now_tw():%m/%d %H:%M}。")
+    if not rows:
+        st.info("目前沒有符合條件的個股。")
+        return
+    e = html.escape
+    out = ["<div class='sc-grid'>"]
+    for i, r in enumerate(rows, 1):
+        m, a_ = r["a"]["metrics"], r["a"]
+        plan = r["plan"]
+        plan_lines = ""
+        if plan is not None:
+            sides = {"偏多": ("long",), "偏空": ("short",), "雙向": ("long", "short")}[r["dir"]]
+            for sd in sides:
+                pl = plan["plans"].get(sd)
+                if pl:
+                    tag = "做多" if sd == "long" else "做空"
+                    plan_lines += (f"<div><b>{tag}</b>:進 {e(fp(pl['entry']))}｜停損 {e(fp(pl['stop']))}｜目標 {e(fp(pl['target']))}"
+                                   f"(淨 {pl['net_reward_pct']:+.2%},{pl['rr']:.1f}R)</div>")
+            if plan_lines and plan.get("limits"):
+                plan_lines += (f"<div style='color:#8a8178;font-size:.76rem'>昨收 {e(fp(plan['prev_close']))}｜跌停 {e(fp(plan['limits'][0]))}"
+                               f"｜漲停 {e(fp(plan['limits'][1]))}</div>")
+            if plan_lines:
+                plan_lines += (f"<div style='color:#8a8178;font-size:.76rem'>盤前預估價;開盤 {plan['t_start']} 後突破開盤區間才進場,"
+                               f"{e(str(plan['t_exit']))} 前出場。實際以開盤後的『單檔詳細 → 當沖』為準。</div>")
+        met = (f"評分 {a_['score']:.0f}/100｜日均成交 {m['value20_e']:.1f} 億｜日內振幅 {m['range_med']:.1%}"
+               + (f"｜昨量為均量 {m['rel_vol']:.1f} 倍" if m["rel_vol"] == m["rel_vol"] else ""))
+        warn = ("<div class='sc-why'>⚠ " + e("；".join(a_["warns"])) + "</div>") if a_["warns"] else ""
+        out.append(
+            "<div class='sc'>"
+            f"<div class='sc-top'><div style='display:flex;align-items:center'><span class='rk'>{i}</span>"
+            f"<span class='sc-code'>{e(r['code'])}</span><span class='sc-name'>{e(r['name'])}</span></div>"
+            f"<div class='sc-px'>{e(wl.fnum(r['price']))}{chg_html(r['chg'])}</div></div>"
+            f"<div class='sc-side'><span class='badge b-{ {'偏多': '做多', '偏空': '做空'}.get(r['dir'], '觀望') }'>{e(r['dir'])}</span>"
+            f"<span class='dt dt-{a_['verdict']}' style='margin:0'>當沖:{e(a_['verdict'])}</span></div>"
+            f"<div class='sc-plan'>{plan_lines or '無法估算價位'}</div>"
+            f"<div class='sc-met'>{e(met)}</div>{warn}</div>")
+    out.append("</div>")
+    st.markdown("".join(out), unsafe_allow_html=True)
+    with st.expander("文字版(貼到 LINE 或備忘錄)"):
+        lines = []
+        for i, r in enumerate(rows, 1):
+            lines.append(f"{i}. {r['code']} {r['name']} {r['dir']} 評分{r['a']['score']:.0f} 現價 {wl.fnum(r['price'])}")
+        st.code("\n".join(lines), language=None)
+    st.warning("提醒:當沖風險高,許多統計顯示多數當沖者長期是虧損的;評分高只代表『有條件做』,不代表會賺。"
+               "是否可當沖(處置股、全額交割股、禁當沖)Yahoo 沒有資料,下單前請以券商為準。做空需有券源。")
+
+
 if "codes" not in st.session_state:
     st.session_state["codes"] = st.query_params.get("codes", "")
+
+if page.startswith("🔥"):
+    render_recommend()
+    st.stop()
 
 with st.form("watch_form", border=False):
     st.text_area("股票代號或名稱", key="codes", height=76, label_visibility="collapsed",
@@ -217,7 +315,7 @@ bad_rows = [r for r in rows if not r.get("ok")]
 # ---------------------------------------------------------------- 觀察清單表格(仿你給的圖)
 def watch_table_html(rs: list) -> str:
     e = html.escape
-    head = ["股票代號", "股票名稱", "進場區間", "出場區間", "現價", "停損", "建議", "狀態"]
+    head = ["股票代號", "股票名稱", "進場區間", "出場區間", "現價", "停損", "建議", "狀態", "當沖"]
     out = ['<div class="wl-wrap"><div class="wl-title">觀察清單</div><table class="wl"><tr>'
            + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
     for r in rs:
@@ -233,17 +331,11 @@ def watch_table_html(rs: list) -> str:
             f"<td class='exit'>{e(wl.tz(z['t_exit_lo'], z['t_exit_hi']))}{star_x}</td>"
             f"<td>{e(wl.fnum(r['price']))}{chg}</td><td>{e(wl.fnum(z['t_stop']))}</td>"
             f"<td class='stat'><span class='b-{z['bias']}'>{e(z['bias'])}</span><br><span class='sub'>{e(z['bias_why'])}</span></td>"
-            f"<td class='stat'><span class='s-{z['t_kind']}'>{e(z['t_status'])}</span></td></tr>")
+            f"<td class='stat'><span class='s-{z['t_kind']}'>{e(z['t_status'])}</span></td>"
+            f"<td class='stat'>{dt_pill(r['dt'])}</td></tr>")
     out.append("</table><div class='wl-foot'>進場區間 = 回檔時多個支撐重疊的位置;出場區間 = 反彈時壓力重疊的位置;"
                "停損 = 跌破代表這組支撐失效。建議 = 依走勢與現價位置的規則判斷(台股紅漲綠跌:做多紅、做空綠),不是預測,做空需確認可資券當沖或有券源。* = 附近沒有明顯價位,區間由波動度估計。</div></div>")
     return "".join(out)
-
-
-def chg_html(c) -> str:
-    if c is None or pd.isna(c):
-        return ""
-    cls = "up" if c > 0 else ("dn" if c < 0 else "flat")
-    return f"<span class='sc-chg {cls}'>{c:+.2%}</span>"
 
 
 def cards_html(rs: list) -> str:
@@ -265,7 +357,7 @@ def cards_html(rs: list) -> str:
             f"<div><label>{in_lbl}</label><b>{e(wl.zone_text(z['t_entry_lo'], z['t_entry_hi']))}{sx_e}</b></div>"
             f"<div><label>{out_lbl}</label><b class='out'>{e(wl.tz(z['t_exit_lo'], z['t_exit_hi']))}{sx_x}</b></div>"
             f"<div><label>停損</label><b class='stp'>{e(wl.fnum(z['t_stop']))}</b></div></div>"
-            f"<div class='sc-why'>{e(z['bias_why'])}</div></div>")
+            f"<div class='sc-why'>{e(z['bias_why'])}</div>{dt_pill(r['dt'])}</div>")
     out.append("</div>")
     return "".join(out)
 
@@ -395,7 +487,7 @@ def render_detail(R: dict):
         f"<div class='h1'>{html.escape(code)}<span>{html.escape(name or '')}</span></div>"
         f"<div class='h2'>{html.escape(wl.fnum(price))}<small class='{cls}'>{pc(chg, True) if pd.notna(chg) else ''}</small>"
         f"<span class='badge b-{z['bias']}' style='margin-left:12px;font-size:.9rem'>{html.escape(z['bias'])}</span></div>"
-        f"<div class='h3'>走勢:{html.escape(z['trend'])}｜日線資料到 {df_all.index[-1].date()}<br>{html.escape(z['bias_why'])}</div></div>",
+        f"<div class='h3'>走勢:{html.escape(z['trend'])}｜日線資料到 {df_all.index[-1].date()}<br>{html.escape(z['bias_why'])}<br>{dt_pill(R['dt'])}</div></div>",
         unsafe_allow_html=True)
 
     def tab_zone():
@@ -520,7 +612,70 @@ def render_detail(R: dict):
         st.caption("價位由均線、前高前低、長 K 棒與樞紐點等統計規則產生,『考慮減碼』是參考情境,不是買賣指令;"
                    "實際操作請依自己的資金與風險承受度判斷。")
 
-    def tab_plan():
+    def signal_section():
+        """漲跌停價(依昨收精準計算)+ 5 分 K 走勢判斷。"""
+        mk_ = plan["mk"]
+        live_today = plan["mode"] in ("live", "closed") and plan["chart_session"] is not None
+        if live_today:
+            sess = plan["chart_session"]
+            day = sess.index[0].date()
+            before = hist[hist.index.date < day]
+            prev_c = float(before["Close"].iloc[-1]) if len(before) else float(hist["Close"].iloc[-1])
+        else:
+            prev_c = float(hist["Close"].iloc[-1])
+        lim = sc.price_limits(prev_c, mk_)
+        st.markdown("##### 今日價格範圍(漲跌停 ±10%)" if live_today else "##### 下一個交易日的價格範圍(漲跌停 ±10%)")
+        cols = st.columns(4 if live_today else 3)
+        cols[0].metric("昨收", fp(prev_c))
+        if lim:
+            cols[1].metric("跌停價", fp(lim[0]))
+            cols[2].metric("漲停價", fp(lim[1]))
+        if live_today:
+            op = float(sess["Open"].iloc[0])
+            cols[3].metric("今日開盤", fp(op), pc(op / prev_c - 1, True))
+        st.caption("漲停價 = 昨收×1.1 無條件捨去到升降單位;跌停價 = 昨收×0.9 無條件進位。進出場價位、目標與停損都已對齊升降單位,"
+                   "且目標價不會超過漲停/跌停價。")
+        if not live_today:
+            st.info("尚未開盤(或還沒有今天的 5 分 K)。開盤後這裡會用 5 分 K 判斷目前走勢與下一步。")
+            return
+        sg = itd.signal_now(sess, prev_c, mk_, plan["cfg"], params.or_minutes)
+        if sg is None:
+            return
+        st.markdown("##### 📈 5 分 K 走勢判斷")
+        color = {"偏多": "做多", "偏空": "做空"}.get(sg["label"], "觀望")
+        st.markdown(f"<span class='badge b-{color}' style='font-size:1.05rem'>{html.escape(sg['label'])}</span>"
+                    f"　<span style='opacity:.7'>分數 {sg['score']:+d}(-6 ~ +6)｜取至 {sg['last_time']:%H:%M},現價 {fp(sg['last'])}"
+                    f"({pc(sg['chg'], True)})</span>", unsafe_allow_html=True)
+        st.markdown(sg["text"])
+        if sg["levels"]:
+            st.table(pd.DataFrame([{"關卡": n, "價位": fp(v), "角色": r_} for n, v, r_ in sg["levels"]]).set_index("關卡"))
+        if sg.get("to_up") is not None and not sg["locked_up"] and not sg["locked_dn"]:
+            st.caption(f"距漲停 {sg['to_up']:+.2%}、距跌停 {sg['to_dn']:+.2%}。")
+        with st.expander("判斷依據與這套判斷過去準不準"):
+            st.markdown("每項 +1(偏多)/ -1(偏空)/ 0:" + "、".join(f"{k} {v:+d}" for k, v in sg["parts"].items()))
+            st.caption("VWAP = 今日成交量加權均價;開盤區間 = 開盤後前 15 分鐘高低點;動能 = 最近 30 分鐘漲跌幅;"
+                       "結構 = 最近 3 根低點墊高/高點下移;量能 = 最近 3 根量放大且收漲/收跌;相對昨收 = 漲跌超過 0.5%。")
+            if intra.empty:
+                st.caption("沒有 5 分 K 歷史,無法回測。")
+            else:
+                bt = itd.signal_backtest(intra, df_all, symbol, cost_day, params.or_minutes)
+                if not bt["ok"]:
+                    st.caption(bt["reason"])
+                else:
+                    st.markdown(f"**回測**:近 {bt['n_days']} 個交易日、{bt['n']} 個時間點,每個時間點算分數,看之後 30 分鐘的漲跌:")
+                    rows_ = []
+                    for nm, g in bt["groups"].items():
+                        if g["n"] == 0:
+                            continue
+                        rows_.append({"分組": nm, "次數": g["n"], "之後30分鐘平均漲跌": pc(g["mean"], True, 3),
+                                      "方向命中率": pc(g["hit"], digits=0) if "hit" in g else "—",
+                                      "照方向做的平均": pc(g["mean_dir"], True, 3) if "mean_dir" in g else "—"})
+                    st.table(pd.DataFrame(rows_).set_index("分組"))
+                    st.caption(f"全部時間點平均 {pc(bt['base_mean'], True, 3)};當沖來回成本約 {pc(bt['cost'], digits=2)}。"
+                               "若『照方向做的平均』沒有明顯大於成本,代表這個訊號只能描述盤勢,不能當作賺錢依據。"
+                               "樣本在同一天內高度重疊,實際獨立樣本比次數少很多。")
+
+    def tab_plan_body():
         if plan is None:
             st.warning("當沖進出場規則目前只支援台股與美股。")
             return
@@ -532,6 +687,7 @@ def render_detail(R: dict):
                        "(Yahoo 台股資料可能有延遲,請以券商報價為準)")
         elif intra.empty:
             st.caption("目前抓不到 5 分 K(Yahoo 只提供近 60 天,雲端主機有時會被擋),價位改用日線估計。")
+        signal_section()
         st.markdown(
             f"**規則**:開盤後 {params.or_minutes} 分鐘形成區間 → {plan['t_start']}~{plan['t_cut']} 之間,"
             f"價格突破區間高點就買進(跌破低點就放空)→ 碰到**停損價、目標價**或 **{plan['t_exit']}** 其中先到的就出場。")
@@ -556,9 +712,14 @@ def render_detail(R: dict):
         for side in ("long", "short"):
             pl = plan["plans"].get(side)
             if not pl:
+                if plan["plans"].get(side + "_blocked"):
+                    st.markdown(f"##### {'📈 做多' if side == 'long' else '📉 放空'}")
+                    st.warning(plan["plans"][side + "_blocked"] + ",這個方向今天進不去。")
                 continue
             st.markdown(f"##### {'📈' if side == 'long' else '📉'} {pl['label']}{'(預估)' if plan['estimated'] else ''}")
             st.table(plan_table(pl, plan["levels"]))
+            if pl.get("note"):
+                st.caption("⚠ " + pl["note"] + ",報酬空間因此縮小。")
             x, y, z_ = st.columns(3)
             x.metric("每股風險", pc(pl["risk_pct"]))
             y.metric("目標淨報酬", pc(pl["net_reward_pct"], True))
@@ -593,6 +754,7 @@ def render_detail(R: dict):
         levels, (H, L, C) = sc.pivot_levels(hist)
         st.markdown("##### 前日關鍵價位")
         names = {"R2": "壓力2 R2", "R1": "壓力1 R1", "P": "樞紐 P", "S1": "支撐1 S1", "S2": "支撐2 S2"}
+        levels = {k: mk.snap(v, "nearest") for k, v in levels.items()}          # 對齊升降單位
         t_ = pd.DataFrame([{"層級": names[k], "價位": fp(v), "相對前收": pc(v / C - 1, True)}
                            for k, v in levels.items()]).set_index("層級")
         st.table(t_)
@@ -644,6 +806,24 @@ def render_detail(R: dict):
         st.caption(f"{ts['n_days']} 個交易日:一天的最高點與最低點,最常出現在哪個時段。")
         st.bar_chart(ts["volume"].rename("成交量占比"))
         st.caption("成交量在一天中的分布(每 30 分鐘)。量集中的時段,價位較容易成交、也較容易大幅波動。")
+
+    def tab_plan():
+        dt = R["dt"]
+        if dt["verdict"] == "不適合":
+            st.error("❌ **不適合當沖**:" + "；".join(dt["fails"]))
+            if dt["warns"]:
+                st.caption("另外:" + "；".join(dt["warns"]))
+            with st.expander("我還是想看當沖價位(僅供參考,不建議)"):
+                tab_plan_body()
+            return
+        if dt["verdict"] == "普通":
+            st.warning("⚠️ **當沖條件普通**:" + "；".join(dt["warns"] or ["量或振幅不算突出,建議小量或觀望"]))
+        elif dt["verdict"] == "適合":
+            st.success("✅ **適合當沖**:" + "；".join(dt["goods"]) + (("　⚠ " + "；".join(dt["warns"])) if dt["warns"] else ""))
+        else:
+            st.info(dt["short"])
+        st.caption("是否在可當沖名單(處置股、全額交割股、禁當沖)Yahoo 沒有資料,請以券商為準。")
+        tab_plan_body()
 
     tz_, t0, t1, t2, t3 = st.tabs(["📍 區間與驗證", "🛡 持股攻防", "⚡ 當沖", "📊 價位", "⏱ 時間"])
     with tz_:

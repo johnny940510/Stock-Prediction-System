@@ -22,6 +22,7 @@ from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 
+import daytrade
 import stock_core as sc
 from stock_core import Market, _cluster, market_of, pivot_levels
 
@@ -445,7 +446,7 @@ def analyze_symbol(token: str, finmind_token: str = "", start=None, now=None) ->
         code = symbol.split(".")[0] if sc.is_tw_symbol(symbol) else symbol
         return {"ok": True, "token": token, "symbol": symbol, "code": code, "name": name, "price": price,
                 "chg": price / prev - 1 if prev else float("nan"), "live": live,
-                "last_date": df.index[-1].date(), "z": z}
+                "last_date": df.index[-1].date(), "z": z, "dt": daytrade.assess(hist, symbol)}
     except LookupError as e:
         return {"ok": False, "token": token, "error": str(e)}
     except Exception as e:                           # noqa: BLE001  網路或資料問題:不要讓整張表壞掉
@@ -469,5 +470,5 @@ def watch_text(rows: list) -> str:
             continue
         z = r["z"]
         lines.append(f"{r['code']} {r['name'] or ''} 現價 {fnum(r['price'])}｜{z['bias']}｜進場 {zone_text(z['t_entry_lo'], z['t_entry_hi'])}"
-                     f"｜出場 {tz(z['t_exit_lo'], z['t_exit_hi'])}｜停損 {fnum(z['t_stop'])}｜{z['t_status']}")
+                     f"｜出場 {tz(z['t_exit_lo'], z['t_exit_hi'])}｜停損 {fnum(z['t_stop'])}｜{z['t_status']}｜當沖:{r['dt']['verdict']}")
     return "\n".join(lines)

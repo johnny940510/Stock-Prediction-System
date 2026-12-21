@@ -558,12 +558,39 @@ def time_stats(intra: pd.DataFrame, cfg: SessionCfg):
 # =====================================================================
 # 進出場計畫(給 UI 直接顯示)
 # =====================================================================
-def _side_plan(side, entry, stop, target, risk, cost_rt, p, t_exit):
+def _clamp_to_limits(side, entry, stop, target, lim, mk):
+    """台股單日漲跌幅 10%:進場價不可能在漲停以上(做多)/跌停以下(放空);
+    目標價不可超過漲停/跌停價,停損不可超過另一端的漲跌停。回傳 (entry, stop, target, note) 或 None(無法進場)。"""
+    if not lim:
+        return entry, stop, target, ""
+    dn, up = lim
+    notes = []
+    if side == "long":
+        if entry >= up:
+            return None
+        if stop < dn:
+            stop = dn
+        if target > up:
+            target, notes = up, ["目標已限制在漲停價"]
+    else:
+        if entry <= dn:
+            return None
+        if stop > up:
+            stop = up
+        if target < dn:
+            target, notes = dn, ["目標已限制在跌停價"]
+    return entry, stop, target, "、".join(notes)
+
+
+def _side_plan(side, entry, stop, target, risk, cost_rt, p, t_exit, mk=None, note=""):
     sign = 1 if side == "long" else -1
-    return {
+    be = entry * (1 + sign * cost_rt)
+    if mk is not None:                                       # 損益兩平也對齊升降單位(做多往上、放空往下)
+        be = mk.snap(be, "up" if side == "long" else "down")
+    return {"note": note,
         "side": side, "label": "做多(突破買進)" if side == "long" else "放空(跌破賣出)",
         "entry": entry, "stop": stop, "target": target,
-        "breakeven": entry * (1 + sign * cost_rt),
+        "breakeven": be,
         "risk_pct": risk / entry, "reward_pct": abs(target - entry) / entry,
         "net_reward_pct": abs(target - entry) / entry - cost_rt,
         "rr": abs(target - entry) / risk if risk else np.nan,
@@ -587,9 +614,9 @@ def build_plan(symbol: str, df: pd.DataFrame, intra: pd.DataFrame, p: OrbParams,
     mk = market_of(symbol)
     now = now or datetime.now(ZoneInfo(cfg.tz)).replace(tzinfo=None)
     levels, (H, L, C) = pivot_levels(df)
-    all_levels = dict(levels)
-    all_levels.update({"前日高": H, "前日低": L, "前日收": C})
-    lim = price_limits(C, mk)
+    all_levels = {k: mk.snap(v, "nearest") for k, v in levels.items()}          # 樞紐價位對齊升降單位,不顯示 487.3333 這種數字
+    all_levels.update({"前日高": mk.snap(H), "前日低": mk.snap(L), "前日收": mk.snap(C)})
+    lim = price_limits(mk.snap(C), mk)               # 漲跌停以『昨收』為基準,昨收本身就是整數個升降單位
     if lim:
         all_levels.update({"跌停": lim[0], "漲停": lim[1]})
 
@@ -613,7 +640,7 @@ def build_plan(symbol: str, df: pd.DataFrame, intra: pd.DataFrame, p: OrbParams,
             w = 0.35 * range_stats(df)["range_med"]
         estimated = True
         base = open_price if open_price else C
-        or_h, or_l = base * (1 + w / 2), base * (1 - w / 2)
+        or_h, or_l = mk.snap(base * (1 + w / 2), "up"), mk.snap(base * (1 - w / 2), "down")
         t_exit = (datetime.combine(today, cfg.close) - timedelta(minutes=p.exit_before_close)).time()
         t_cut = (datetime.combine(today, cfg.close) - timedelta(minutes=p.entry_cutoff_before_close)).time()
         sim = {"state": "pre", "date": None, "or_open": base, "or_high": or_h, "or_low": or_l,
@@ -631,7 +658,15 @@ def build_plan(symbol: str, df: pd.DataFrame, intra: pd.DataFrame, p: OrbParams,
             if e is None or not np.isfinite(e):
                 continue
             st, tg, rk = _risk_plan(side, e, sim["or_high"], sim["or_low"], p, mk)
-        plans[side] = _side_plan(side, e, st, tg, rk, cost_rt, p, sim["t_exit"])
+        note = ""
+        if not (sim.get("side") == side and np.isfinite(sim.get("entry", np.nan))):
+            cl = _clamp_to_limits(side, e, st, tg, lim, mk)      # 還沒進場的預估價才需要檢查漲跌停
+            if cl is None:
+                plans[side + "_blocked"] = "突破價已在漲停以上" if side == "long" else "跌破價已在跌停以下"
+                continue
+            e, st, tg, note = cl
+            rk = abs(e - st)
+        plans[side] = _side_plan(side, e, st, tg, rk, cost_rt, p, sim["t_exit"], mk, note)
 
     chart_date = today if today_s is not None else (max(hist) if hist else None)
     chart_s = today_s if today_s is not None else (hist.get(chart_date) if chart_date else None)
@@ -649,6 +684,7 @@ def build_plan(symbol: str, df: pd.DataFrame, intra: pd.DataFrame, p: OrbParams,
     }
     return {
         "mode": mode, "state": state, "estimated": estimated, "cfg": cfg, "mk": mk, "sim": sim,
+        "prev_close": C, "limits": lim,
         "plans": plans, "levels": all_levels, "chart_session": chart_s, "chart_date": chart_date,
         "last_price": float(chart_s["Close"].iloc[-1]) if chart_s is not None else None,
         "last_bar_time": chart_s.index[-1] if chart_s is not None else None,
