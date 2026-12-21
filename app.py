@@ -119,7 +119,8 @@ st.markdown(
     .chip {display: inline-block; padding: 3px 12px; border-radius: 999px; font-weight: 700; font-size: .85rem;}
     .chip-多 {background: #fdeaea !important; color: #c13030 !important;}
     .chip-空 {background: #e4f4ea !important; color: #23764a !important;}
-    .chip-中 {background: #eee !important; color: #666 !important;}
+    .dtside{margin-top:.6rem;padding-top:.5rem;border-top:1px dashed #e5ddd3}.dtt{font-weight:700;font-size:.9rem}.dtt.up{color:#c2554f}.dtt.down{color:#2e8b57}.fav{margin-left:.5rem;font-size:.7rem;background:#2b2b2b;color:#fff;border-radius:6px;padding:1px 6px}
+.chip-中 {background: #eee !important; color: #666 !important;}
     .hero {background: linear-gradient(135deg, #fff, #f7f1ea) !important; border: 1px solid #ece6df; border-radius: 20px;
            padding: 16px 18px; margin: .4rem 0 1rem; box-shadow: 0 2px 10px rgba(70,50,30,.06); color: #2b2b2b !important;}
     .hero .h1 {font-size: 1.4rem; font-weight: 800;} .hero .h1 span {color: #7a7068 !important; font-weight: 500; font-size: 1.05rem; margin-left: 6px;}
@@ -1145,22 +1146,97 @@ def cards_html(rs: list) -> str:
     return "".join(out)
 
 
-top_l, top_m, top_r = st.columns([3, 2, 1.3])
+def dt_plan_one(r: dict, params, fee_disc: float):
+    """今天的當沖價位:用昨收算今日漲跌停,再用開盤區間(盤前用預估)算突破進場/目標/停損,全部夾在漲跌停內。"""
+    try:
+        hist_ = c_daily(r["symbol"], start)
+        intra_ = c_intraday(r["symbol"])
+        cost_day, _ = sc.roundtrip_cost(sc.is_tw_symbol(r["symbol"]), fee_disc, 0.0015)
+        return sc.build_plan(r["symbol"], hist_, intra_, params, cost_day, None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def dt_side_html(pl, blocked, title, cls, favored):
+    e = html.escape
+    tag = "<span class='fav'>今日偏向</span>" if favored else ""
+    if pl is None:
+        why = blocked or "目前沒有可用的價位"
+        return f"<div class='dtside'><div class='dtt {cls}'>{title}{tag}</div><div class='sc-why'>{e(why)}</div></div>"
+    note = f"<div class='sc-why'>{e(pl['note'])}</div>" if pl.get("note") else ""
+    return (f"<div class='dtside'><div class='dtt {cls}'>{title}{tag}</div><div class='sc-row'>"
+            f"<div><label>進場</label><b>{e(fp(pl['entry']))}</b></div>"
+            f"<div><label>目標</label><b class='out'>{e(fp(pl['target']))}</b></div>"
+            f"<div><label>停損</label><b class='stp'>{e(fp(pl['stop']))}</b></div></div>"
+            f"<div class='sc-why'>報酬風險比 {pl['rr']:.1f}・{e(pl['t_exit'])} 前出場{('・淨報酬 ' + pc(pl['net_reward_pct'], True)) if pd.notna(pl.get('net_reward_pct')) else ''}</div>{note}</div>")
+
+
+def dt_cards_html(items: list) -> str:
+    e = html.escape
+    out = ["<div class='sc-grid'>"]
+    for r, plan in items:
+        z = r["z"]
+        head = (f"<div class='sc-top'><div><span class='sc-code'>{e(r['code'])}</span><span class='sc-name'>{e(r['name'] or '')}</span></div>"
+                f"<div class='sc-px'>{e(wl.fnum(r['price']))}{chg_html(r['chg'])}</div></div>")
+        if plan is None:
+            out.append(f"<div class='sc'>{head}<div class='sc-why'>抓不到今日資料或不支援的市場,無法算今日當沖價位。</div>{dt_pill(r['dt'])}</div>")
+            continue
+        lim = plan.get("limits")
+        lim_txt = (f"今日跌停 <b>{e(fp(lim[0]))}</b> ～ 漲停 <b>{e(fp(lim[1]))}</b>(昨收 {e(fp(plan['prev_close']))} ±10%)"
+                   if lim else f"昨收 {e(fp(plan['prev_close']))}")
+        mode = {"pre": "盤前預估", "live": "盤中", "closed": "收盤後"}[plan["mode"]]
+        sim = plan["sim"]
+        orr = (f"・開盤區間 {e(fp(sim['or_low']))}–{e(fp(sim['or_high']))}" if pd.notna(sim.get("or_high")) else "")
+        bias = z["bias"]
+        out.append(
+            f"<div class='sc'>{head}"
+            f"<div class='sc-why'>{lim_txt}</div>"
+            f"<div class='sc-why'>{mode}:{e(plan['status'])}{orr}</div>"
+            + dt_side_html(plan["plans"].get("long"), plan["plans"].get("long_blocked"), "做多(突破買進)", "up", bias == "做多")
+            + dt_side_html(plan["plans"].get("short"), plan["plans"].get("short_blocked") or ("未開放放空" if not plan["plans"].get("short") else None),
+                           "放空(跌破賣出)", "down", bias == "做空")
+            + f"{dt_pill(r['dt'])}</div>")
+    out.append("</div>")
+    return "".join(out)
+
+
+top_l, top_r = st.columns([3, 1.3])
 top_l.markdown(f"<div class='sub-cap' style='margin:.5rem 0 0'>更新 {now_tw():%m/%d %H:%M}(台灣時間)· Yahoo 盤中可能延遲,以券商報價為準</div>",
                unsafe_allow_html=True)
-view_mode = top_m.radio("檢視", ["卡片", "表格"], horizontal=True, label_visibility="collapsed")
 if top_r.button("🔄 重新抓取", use_container_width=True):
     st.cache_data.clear()
     st.rerun()
 
+with st.expander("⚙️ 當沖價位參數", expanded=False):
+    p1, p2 = st.columns(2)
+    dt_or = p1.select_slider("開盤區間(分鐘)", options=[5, 10, 15, 30], value=15, key="dt_or")
+    dt_r = p2.select_slider("目標報酬風險比(R)", options=[1.0, 1.5, 2.0, 3.0], value=1.5, key="dt_r")
+    dt_short = p1.checkbox("包含放空(需可資券當沖)", value=True, key="dt_short")
+dt_params = sc.OrbParams(or_minutes=int(dt_or), r_multiple=float(dt_r), allow_short=bool(dt_short))
+
+dt_items = []
 if ok_rows:
-    if view_mode == "卡片":
-        st.markdown(cards_html(ok_rows), unsafe_allow_html=True)
-        st.caption("紅 = 做多、綠 = 做空(台股紅漲綠跌)。做空要確認可資券當沖或有券源。* = 附近沒有明顯價位,由波動度估計。")
-    else:
-        st.markdown(watch_table_html(ok_rows), unsafe_allow_html=True)
+    from concurrent.futures import ThreadPoolExecutor
+    with st.spinner("計算今日當沖價位(抓 5 分 K)…"):
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            plans_ = list(ex.map(lambda r: dt_plan_one(r, dt_params, fee_discount), ok_rows))
+    dt_items = list(zip(ok_rows, plans_))
+    st.markdown(dt_cards_html(dt_items), unsafe_allow_html=True)
+    st.caption("以『今天』為準:漲跌停 = 昨收 ±10%(對齊升降單位),進場價 = 突破/跌破開盤區間,"
+               "所有價位都夾在今日漲跌停之內;不用幾日均線。盤前是預估,開盤 15 分鐘後會用實際開盤區間更新(請按重新抓取)。"
+               "做空需確認可資券當沖。『今日偏向』來自日線走勢,只是參考。")
     with st.expander("文字版(長按複製,貼到 LINE 或備忘錄)"):
-        st.code(wl.watch_text(ok_rows), language=None)
+        lines = []
+        for r, pl in dt_items:
+            if pl is None:
+                continue
+            lim = pl.get("limits")
+            lines.append(f"{r['code']} {r['name']} 現價{fp(r['price'])} 跌停{fp(lim[0]) if lim else '-'} 漲停{fp(lim[1]) if lim else '-'}")
+            for k, t in (("long", "做多"), ("short", "放空")):
+                q = pl["plans"].get(k)
+                if q:
+                    lines.append(f"  {t} 進{fp(q['entry'])} 目標{fp(q['target'])} 損{fp(q['stop'])}")
+        st.code("\n".join(lines), language=None)
 for r in bad_rows:
     st.warning(f"**{r['token']}**:{r['error']}")
 if not ok_rows:
