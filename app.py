@@ -1407,6 +1407,42 @@ def position_sim(r: dict, plan, fee_disc: float):
 
     lim = (plan or {}).get("limits") if plan else None
     notes, kind = [], "info"
+    # ---- 建議停損 / 建議止盈(以你的進場價為基準,對齊升降單位,夾在漲跌停內)----
+    try:
+        mk_ = sc.market_of(r["symbol"])
+        lv = (plan or {}).get("levels") or {}
+        lv = {k: v for k, v in lv.items() if k not in ("漲停", "跌停")}
+        rp = min(max((pl["risk_pct"] if pl else 0.007), 0.004), 0.015)
+        tk = mk_.tick(entry)
+        against = sorted([v for v in lv.values() if (entry - v) * sgn > 0 and 0.003 <= abs(entry - v) / entry <= 0.015],
+                         key=lambda v: abs(entry - v))
+        if against:
+            rec_stop = mk_.snap(against[0] - sgn * tk, "down" if side == "long" else "up")
+            stop_src = "最近的昨日關鍵價位外側"
+        else:
+            rec_stop = mk_.snap(entry - sgn * entry * rp, "down" if side == "long" else "up")
+            stop_src = f"進場價外 {rp:.1%}"
+        rk = abs(entry - rec_stop)
+        favor = sorted([v for v in lv.values() if (v - entry) * sgn >= 1.5 * rk], key=lambda v: abs(v - entry))
+        if favor:
+            rec_tp, tp_src = mk_.snap(favor[0], "nearest"), "最近的關鍵價位(報酬風險比 ≥1.5)"
+        else:
+            rec_tp, tp_src = mk_.snap(entry + sgn * 1.5 * rk, "nearest"), "報酬風險比 1.5"
+        if lim:
+            rec_tp = min(rec_tp, lim[1]) if side == "long" else max(rec_tp, lim[0])
+            rec_stop = max(rec_stop, lim[0]) if side == "long" else min(rec_stop, lim[1])
+        line = (f"💡 **建議停損 {fp(rec_stop)}**(約 {pnl(rec_stop)[1]:+,.0f} 元,{stop_src})、"
+                f"**建議止盈 {fp(rec_tp)}**(約 {pnl(rec_tp)[1]:+,.0f} 元,{tp_src})。")
+        if move >= rp and be:
+            line += f" 目前已賺超過 1 倍風險:可把停損上移到損益兩平價 {fp(be)} 附近鎖住不賠。" if side == "long" else \
+                    f" 目前已賺超過 1 倍風險:可把停損下移到損益兩平價 {fp(be)} 附近鎖住不賠。"
+        if (last - rec_stop) * sgn <= 0:
+            line += " ⚠️ 現價已越過建議停損。"
+        elif (last - rec_tp) * sgn >= 0:
+            line += " ✅ 現價已到建議止盈,可考慮出場。"
+        notes.append(line)
+    except Exception:  # noqa: BLE001
+        pass
     if stop > 0:
         hit = last <= stop if side == "long" else last >= stop
         if hit:
