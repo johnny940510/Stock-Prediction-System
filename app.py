@@ -1236,13 +1236,70 @@ def cards_html(rs: list) -> str:
     return "".join(out)
 
 
+def anchor_pre_plan(plan: dict, params, cost_day: float):
+    """盤前還沒有開盤區間,『用歷史典型寬度猜區間』不準。改成以昨日真實價位當觸發點:
+    做多 = 突破昨日高/R1/R2 中最近的一道;放空 = 跌破昨日低/S1/S2 中最近的一道;
+    停損 = 最近的下(上)方價位(昨收、樞紐…);目標 = 再下一道價位;全部夾在今日漲跌停內。"""
+    if plan is None or plan["mode"] != "pre":
+        return plan
+    mk, lim, lv = plan["mk"], plan["limits"], plan["levels"]
+    C = mk.snap(plan["prev_close"])
+    ups = sorted({v for k, v in lv.items() if k in ("前日高", "R1", "R2", "P", "前日收") and v > C})
+    dns = sorted({v for k, v in lv.items() if k in ("前日低", "S1", "S2", "P", "前日收") and v < C}, reverse=True)
+    names = {}
+    for k, v in lv.items():
+        names.setdefault(v, k)
+    out = {}
+    for side in ("long", "short"):
+        if side == "short" and not params.allow_short:
+            continue
+        sign = 1 if side == "long" else -1
+        cand = ups if side == "long" else dns
+        trig_pool = [v for v in cand if names[v] in (("前日高", "R1", "R2") if side == "long" else ("前日低", "S1", "S2"))
+                     and abs(v - C) >= 2 * mk.tick(C)]
+        if not trig_pool:
+            out[side + "_blocked"] = "找不到合適的昨日關鍵價位當觸發點"
+            continue
+        lvl = trig_pool[0]
+        entry = mk.snap(lvl + sign * mk.tick(lvl + (0 if side == "long" else -1e-6)), "up" if side == "long" else "down")
+        back = [v for v in (dns if side == "long" else ups) if (entry - v) * sign >= max(entry * 0.003, 2 * mk.tick(entry))]
+        far = [v for v in back if abs(entry - v) <= entry * 0.015]
+        if far:
+            stop = far[0] if side == "long" else far[0]
+            stop = mk.snap(stop - sign * mk.tick(stop), "down" if side == "long" else "up")
+        else:
+            stop = mk.snap(entry - sign * entry * 0.007, "down" if side == "long" else "up")
+        risk = abs(entry - stop)
+        fwd = [v for v in (ups if side == "long" else dns) if (v - entry) * sign >= risk]
+        target = fwd[0] if fwd else mk.snap(entry + sign * params.r_multiple * risk, "nearest")
+        if abs(target - entry) < risk:
+            target = mk.snap(entry + sign * params.r_multiple * risk, "nearest")
+        cl = _clamp = sc._clamp_to_limits(side, entry, stop, target, lim, mk)
+        if cl is None:
+            out[side + "_blocked"] = "觸發價已在漲停以上" if side == "long" else "觸發價已在跌停以下"
+            continue
+        entry, stop, target, note = cl
+        risk = abs(entry - stop)
+        pl = sc._side_plan(side, entry, stop, target, risk, cost_day, params, plan["sim"]["t_exit"], mk, note)
+        pl["trigger"] = names.get(lvl, "")
+        out[side] = pl
+    plan = dict(plan)
+    plan["plans"] = out
+    plan["anchored"] = True
+    plan["status"] = ("尚未開盤:價位以昨日關鍵價位為準(昨日高/低、R1/S1…)。開盤後 15 分鐘會改用今天實際的開盤區間,"
+                      "屆時請按『重新抓取』;若已開盤,可在『當沖價位參數』輸入今日開盤價。")
+    return plan
+
+
 def dt_plan_one(r: dict, params, fee_disc: float):
     """今天的當沖價位:用昨收算今日漲跌停,再用開盤區間(盤前用預估)算突破進場/目標/停損,全部夾在漲跌停內。"""
     try:
         hist_ = c_daily(r["symbol"], start)
         intra_ = c_intraday(r["symbol"])
         cost_day, _ = sc.roundtrip_cost(sc.is_tw_symbol(r["symbol"]), fee_disc, 0.0015)
-        return sc.build_plan(r["symbol"], hist_, intra_, params, cost_day, None)
+        op = (st.session_state.get("dt_open_" + r["code"]) or None)
+        pl = sc.build_plan(r["symbol"], hist_, intra_, params, cost_day, float(op) if op else None)
+        return anchor_pre_plan(pl, params, cost_day) if (pl and not op) else pl
     except Exception:  # noqa: BLE001
         return None
 
@@ -1258,7 +1315,7 @@ def dt_side_html(pl, blocked, title, cls, favored):
             f"<div><label>進場</label><b>{e(fp(pl['entry']))}</b></div>"
             f"<div><label>目標</label><b class='out'>{e(fp(pl['target']))}</b></div>"
             f"<div><label>停損</label><b class='stp'>{e(fp(pl['stop']))}</b></div></div>"
-            f"<div class='sc-why'>報酬風險比 {pl['rr']:.1f}・{e(pl['t_exit'])} 前出場{('・淨報酬 ' + pc(pl['net_reward_pct'], True)) if pd.notna(pl.get('net_reward_pct')) else ''}</div>{note}</div>")
+            f"<div class='sc-why'>{('觸發:' + e(pl['trigger']) + '・') if pl.get('trigger') else ''}報酬風險比 {pl['rr']:.1f}・{e(pl['t_exit'])} 前出場{('・淨報酬 ' + pc(pl['net_reward_pct'], True)) if pd.notna(pl.get('net_reward_pct')) else ''}</div>{note}</div>")
 
 
 def dt_cards_html(items: list) -> str:
@@ -1276,7 +1333,7 @@ def dt_cards_html(items: list) -> str:
                    if lim else f"昨收 {e(fp(plan['prev_close']))}")
         mode = {"pre": "盤前預估", "live": "盤中", "closed": "收盤後"}[plan["mode"]]
         sim = plan["sim"]
-        orr = (f"・開盤區間 {e(fp(sim['or_low']))}–{e(fp(sim['or_high']))}" if pd.notna(sim.get("or_high")) else "")
+        orr = (f"・開盤區間 {e(fp(sim['or_low']))}–{e(fp(sim['or_high']))}" if pd.notna(sim.get("or_high")) and not plan.get("anchored") else "")
         bias = z["bias"]
         out.append(
             f"<div class='sc'>{head}"
@@ -1302,6 +1359,9 @@ with st.expander("⚙️ 當沖價位參數", expanded=False):
     dt_or = p1.select_slider("開盤區間(分鐘)", options=[5, 10, 15, 30], value=15, key="dt_or")
     dt_r = p2.select_slider("目標報酬風險比(R)", options=[1.0, 1.5, 2.0, 3.0], value=1.5, key="dt_r")
     dt_short = p1.checkbox("包含放空(需可資券當沖)", value=True, key="dt_short")
+    st.caption("已開盤但還沒到 9:15?在這裡輸入各檔今日開盤價,價位會改用實際開盤價推算(0=不填)。")
+    for _r in ok_rows:
+        st.number_input(f"{_r['code']} {_r['name']} 今日開盤價", min_value=0.0, value=0.0, step=0.05, format="%.2f", key="dt_open_" + _r["code"])
 dt_params = sc.OrbParams(or_minutes=int(dt_or), r_multiple=float(dt_r), allow_short=bool(dt_short))
 
 dt_items = []
