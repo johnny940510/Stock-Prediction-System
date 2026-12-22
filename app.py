@@ -937,6 +937,7 @@ def render_watch_page():
     st.query_params["watch"] = ",".join(sel)
 
     fee_discount, tax_override, horizon = get_settings()
+    
     top_l, top_r = st.columns([3, 1.3])
     top_l.markdown(f"<div class='sub-cap' style='margin:.5rem 0 0'>更新 {now_tw():%m/%d %H:%M}(台灣時間)· Yahoo 盤中可能延遲,以券商報價為準</div>",
                    unsafe_allow_html=True)
@@ -1347,6 +1348,102 @@ def dt_cards_html(items: list) -> str:
     return "".join(out)
 
 
+def position_sim(r: dict, plan, fee_disc: float):
+    """持倉模擬:輸入你現在做多或放空的進場價與張數,算目前損益、離停損/目標/漲跌停多遠,並給出參考狀態。"""
+    st.markdown("### 🎮 持倉模擬(我現在做多/放空的狀態)")
+    st.caption("輸入你實際(或想像)的進場價,看現在帳面賺賠。只是試算,不會下單。")
+    is_tw_ = sc.is_tw_symbol(r["symbol"])
+    c1, c2, c3 = st.columns(3)
+    side_lbl = c1.radio("方向", ["做多", "放空"], horizontal=True, key=f"ps_side_{r['code']}")
+    side = "long" if side_lbl == "做多" else "short"
+    pl = (plan or {}).get("plans", {}).get(side) if plan else None
+    last = (plan or {}).get("last_price") or r["price"]
+    entry = c2.number_input("進場價", min_value=0.0, value=float(pl["entry"] if pl else last), step=0.05, format="%.2f",
+                            key=f"ps_entry_{r['code']}_{side}")
+    lots = c3.number_input("張數", min_value=1, max_value=1000, value=1, step=1, key=f"ps_lots_{r['code']}")
+    d1, d2 = st.columns(2)
+    stop = d1.number_input("停損價(0=不設)", min_value=0.0, value=float(pl["stop"] if pl else 0.0), step=0.05, format="%.2f",
+                           key=f"ps_stop_{r['code']}_{side}")
+    target = d2.number_input("目標價(0=不設)", min_value=0.0, value=float(pl["target"] if pl else 0.0), step=0.05, format="%.2f",
+                             key=f"ps_target_{r['code']}_{side}")
+    if entry <= 0:
+        st.info("請輸入進場價。")
+        return
+    qty = lots * (1000 if is_tw_ else 1)
+    fee_rate = 0.001425 * fee_disc if is_tw_ else 0.0
+    tax_rate = 0.0015 if is_tw_ else 0.0
+
+    def fee(amount):
+        return max(20.0, amount * fee_rate) if is_tw_ else 0.0
+
+    def pnl(px: float):
+        if side == "long":
+            buy = entry * qty
+            sell = px * qty
+            gross = sell - buy
+            cost = fee(buy) + fee(sell) + sell * tax_rate
+        else:
+            sell = entry * qty
+            buy = px * qty
+            gross = sell - buy
+            cost = fee(sell) + fee(buy) + sell * tax_rate
+        return gross, gross - cost
+
+    gross, net = pnl(last)
+    base = entry * qty
+    sgn = 1 if side == "long" else -1
+    move = (last / entry - 1) * sgn
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("現價", fp(last))
+    m2.metric("帳面損益(未扣成本)", f"{gross:+,.0f} 元", pc(move, True))
+    m3.metric("扣手續費+稅後", f"{net:+,.0f} 元", pc(net / base, True))
+    be = None
+    for k in range(0, 400):                         # 損益兩平價(試算)
+        px = entry + sgn * k * (0.01 if entry < 50 else 0.05 if entry < 100 else 0.1 if entry < 500 else 0.5)
+        if pnl(px)[1] >= 0:
+            be = px
+            break
+    m4.metric("損益兩平價", fp(be) if be else "—")
+
+    lim = (plan or {}).get("limits") if plan else None
+    notes, kind = [], "info"
+    if stop > 0:
+        hit = last <= stop if side == "long" else last >= stop
+        if hit:
+            notes.append(f"已觸及停損 {fp(stop)}:依你的計畫應該出場。"); kind = "error"
+        else:
+            dist = abs(last - stop) / entry
+            notes.append(f"離停損 {fp(stop)} 還有 {pc(dist)}(約 {abs(pnl(stop)[1]):,.0f} 元的{'虧損' if pnl(stop)[1] < 0 else '獲利'})。")
+            if dist < 0.003:
+                kind = "warning"; notes.append("非常接近停損。")
+    if target > 0:
+        hit = last >= target if side == "long" else last <= target
+        if hit:
+            notes.append(f"已達目標 {fp(target)}:可依計畫獲利出場。"); kind = "success" if kind == "info" else kind
+        else:
+            notes.append(f"離目標 {fp(target)} 還有 {pc(abs(target - last) / entry)}(到達約 {pnl(target)[1]:+,.0f} 元)。")
+    if lim:
+        dn, up = lim
+        if last >= up:
+            notes.append("目前在漲停價:" + ("做多可抱但注意開板;" if side == "long" else "放空很危險,鎖死可能無法回補!"))
+            kind = "warning"
+        elif last <= dn:
+            notes.append("目前在跌停價:" + ("做多很危險,鎖死可能賣不出去!" if side == "long" else "放空可抱但注意開板。"))
+            kind = "warning"
+        worst = dn if side == "long" else up
+        notes.append(f"最壞情況(到{'跌' if side == 'long' else '漲'}停 {fp(worst)}):約 {pnl(worst)[1]:+,.0f} 元。")
+    if plan and plan.get("t_exit"):
+        notes.append(f"當沖別留倉,規則上 {plan['t_exit']} 前出場。")
+    getattr(st, kind)("\n\n".join(notes))
+    prices = sorted({p for p in [(lim[0] if lim else None), (stop or None), entry, last, (target or None), (lim[1] if lim else None)] if p})
+    st.dataframe(pd.DataFrame([{"價格": fp(p), "帳面損益": f"{pnl(p)[0]:+,.0f}", "扣成本後": f"{pnl(p)[1]:+,.0f}",
+                                "說明": ("現價" if p == last else "進場" if p == entry else "停損" if p == stop else "目標" if p == target
+                                       else "跌停" if lim and p == lim[0] else "漲停" if lim and p == lim[1] else "")}
+                               for p in prices]), hide_index=True, use_container_width=True)
+    st.caption("成本用:手續費 0.1425%×你設定的折扣(最低 20 元)買賣各一次,加賣出金額 0.15% 證交稅。現價取最近一根 5 分 K(Yahoo 可能延遲),"
+               "請以券商為準。這是試算,不是買賣建議。")
+
+
 top_l, top_r = st.columns([3, 1.3])
 top_l.markdown(f"<div class='sub-cap' style='margin:.5rem 0 0'>更新 {now_tw():%m/%d %H:%M}(台灣時間)· Yahoo 盤中可能延遲,以券商報價為準</div>",
                unsafe_allow_html=True)
@@ -1391,6 +1488,13 @@ for r in bad_rows:
     st.warning(f"**{r['token']}**:{r['error']}")
 if not ok_rows:
     st.stop()
+
+st.divider()
+_ps_labels = [f"{r['code']} {r['name']}".strip() for r in ok_rows]
+_ps_pick = st.selectbox("持倉模擬:選擇股票", _ps_labels, key="ps_pick")
+_ps_i = _ps_labels.index(_ps_pick)
+position_sim(ok_rows[_ps_i], dt_items[_ps_i][1] if _ps_i < len(dt_items) else None, fee_discount)
+
 
 # ---------------------------------------------------------------- 單檔詳細
 st.divider()
