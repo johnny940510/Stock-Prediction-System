@@ -683,7 +683,7 @@ def chg_html(c) -> str:
     return f"<span class='sc-chg {cls}'>{c:+.2%}</span>"
 
 
-PAGES = ["📋 觀望清單", "🏦 大盤盤後", "⚡ 當沖分析", "🔥 當沖推薦"]
+PAGES = ["📋 觀望清單", "✅ 盤前檢查", "🏦 大盤盤後", "⚡ 當沖分析", "🔥 當沖推薦"]
 page = st.radio("頁面", PAGES, horizontal=True, label_visibility="collapsed")
 
 
@@ -1053,7 +1053,97 @@ def render_market_page():
                     "- 個股的法人買賣超在『📋 觀望清單』每檔卡片與個股盤後分析裡。")
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def c_us_overnight(day: str):
+    """美股昨夜收盤:那斯達克、道瓊、VIX(Yahoo 日線,最後一根=最近一個收盤)。"""
+    import yfinance as yf
+    out = {}
+    for key, sym in (("nasdaq", "^IXIC"), ("dow", "^DJI"), ("vix", "^VIX")):
+        try:
+            d = yf.download(sym, period="10d", interval="1d", auto_adjust=False, progress=False)
+            d = d.droplevel(1, axis=1) if hasattr(d.columns, "nlevels") and d.columns.nlevels > 1 else d
+            d = d.dropna(subset=["Close"])
+            out[key] = {"close": float(d["Close"].iloc[-1]), "chg": float(d["Close"].iloc[-1] / d["Close"].iloc[-2] - 1),
+                        "date": d.index[-1].date()}
+        except Exception as e:  # noqa: BLE001
+            out[key] = {"err": f"{type(e).__name__}"}
+    return out
+
+
+def render_precheck_page():
+    st.markdown("#### ✅ 開盤前檢查表")
+    st.caption("台股 9 點才開盤,開盤前先看這四件事再決定今天要不要做、做多少。前兩項自動抓 Yahoo;"
+               "第 3、4 項 Yahoo 沒有資料,請看券商 App 後自己點選。")
+    if st.button("🔄 重新抓取", key="pre_refresh"):
+        st.cache_data.clear()
+        st.rerun()
+    us = c_us_overnight(str(date.today()))
+    items, score = [], 0
+
+    # 1 美股
+    nq, dj = us.get("nasdaq", {}), us.get("dow", {})
+    if "chg" in nq and "chg" in dj:
+        both_up, both_dn = nq["chg"] > 0 and dj["chg"] > 0, nq["chg"] < 0 and dj["chg"] < 0
+        verdict, kind = ("兩大指數收漲,偏多" if both_up else "兩大指數收跌,偏空" if both_dn else "漲跌互見,中性"), ("ok" if both_up else "bad" if both_dn else "mid")
+        score += 1 if both_up else -1 if both_dn else 0
+        detail = f"那斯達克 {nq['close']:,.0f}({nq['chg']:+.2%})・道瓊 {dj['close']:,.0f}({dj['chg']:+.2%})・資料日 {nq['date']:%m/%d}"
+    else:
+        verdict, kind, detail = "抓不到美股資料", "na", "Yahoo 暫時連不上,請稍後重新抓取"
+    items.append(("1", "美股漲跌:那斯達克/道瓊", verdict, kind, detail))
+
+    # 2 VIX
+    vx = us.get("vix", {})
+    if "close" in vx:
+        hot = vx["close"] > 20
+        verdict = "VIX 超過 20,波動偏大:縮小部位、停損放緊" if hot else "VIX 在 20 以下,市場情緒相對穩定"
+        kind = "bad" if hot else "ok"
+        score += -1 if hot else 1
+        detail = f"VIX {vx['close']:.2f}({vx['chg']:+.2%})・資料日 {vx['date']:%m/%d}"
+    else:
+        verdict, kind, detail = "抓不到 VIX", "na", "Yahoo 暫時連不上,請稍後重新抓取"
+    items.append(("2", "VIX 有沒有超過 20", verdict, kind, detail))
+
+    # 3、4 手動
+    st.markdown("##### 請自行確認(看券商 App)")
+    m3 = st.radio("③ 試撮漲跌家數誰多(8:30 後看券商/財經 App 的試撮統計)", ["未確認", "上漲家數多", "下跌家數多"],
+                  horizontal=True, key="pre_m3")
+    m4 = st.radio("④ 台指期夜盤收紅或收黑(收盤價比昨日日盤收盤高=紅,低=黑)", ["未確認", "收紅", "收黑"],
+                  horizontal=True, key="pre_m4")
+    for no, title, val, up, dn in (("3", "試撮漲跌家數誰多", m3, "上漲家數多", "下跌家數多"), ("4", "台指期夜盤收紅收黑", m4, "收紅", "收黑")):
+        if val == up:
+            items.append((no, title, f"{val},偏多", "ok", "手動確認")); score += 1
+        elif val == dn:
+            items.append((no, title, f"{val},偏空", "bad", "手動確認")); score -= 1
+        else:
+            items.append((no, title, "尚未確認", "na", "請看券商 App 後在上方點選"))
+
+    icon = {"ok": "✅", "bad": "❌", "mid": "➖", "na": "⬜"}
+    color = {"ok": "#c2554f", "bad": "#2e8b57", "mid": "#8a8178", "na": "#b5aea6"}   # 台股紅漲綠跌
+    rows = "".join(
+        f"<div class='sc' style='margin-bottom:10px'><div class='sc-top'><div><span class='sc-code'>{icon[k]} {n}</span>"
+        f"<span class='sc-name'>{html.escape(t)}</span></div></div>"
+        f"<div style='font-weight:700;color:{color[k]};margin:.3rem 0'>{html.escape(v)}</div>"
+        f"<div class='sc-why'>{html.escape(d)}</div></div>"
+        for n, t, v, k, d in items)
+    st.markdown(rows, unsafe_allow_html=True)
+
+    known = sum(1 for i in items if i[3] != "na")
+    st.markdown("##### 今天的整體氣氛")
+    if known < 2:
+        st.info("資料還不夠,無法判斷。")
+    elif score >= 3:
+        st.success(f"偏多(得分 {score:+d}/{known}):四項大多偏多,可依你的策略正常操作,仍要設停損。")
+    elif score <= -3:
+        st.error(f"偏空(得分 {score:+d}/{known}):多數偏空,做多要更保守,或只觀察、放空要確認券源。")
+    else:
+        st.warning(f"分歧(得分 {score:+d}/{known}):方向不明確,建議縮小部位或等開盤後 15 分鐘的區間突破再決定。")
+    st.caption("這張表是常見的開盤前檢查習慣,不是預測;美股前一晚的漲跌對台股隔天的影響並不固定,請當成參考。")
+
+
 # ---------------------------------------------------------------- 頁面路由
+if page.startswith("✅"):
+    render_precheck_page()
+    st.stop()
 if page.startswith("📋"):
     render_watch_page()
     st.stop()
